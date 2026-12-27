@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+<meta name="color-scheme" content="dark" />
+<link rel="icon" href="data:," />
+<title>City Explorer — 12 Landmarks</title>
+<meta name="description" content="Walk a neon city built entirely in code. Discover all 12 landmarks — fountain park, obelisk plaza, night market, spires and more — from golden hour to night." />
+<link rel="stylesheet" href="css/styles.css?v=1" />
+<script>
+  window.__ceBooted = false;
+  window.addEventListener('error', function (e) {
+    if (window.__ceBooted) return;
+    var box = document.getElementById('error');
+    if (box) {
+      box.style.display = 'block';
+      box.textContent = 'City Explorer failed to load: ' + (e.message || 'script error') + ' — reload the page. If it keeps failing, try ?quality=low on the link.';
+    }
+  }, true);
+  setTimeout(function () {
+    if (window.__ceBooted) return;
+    var s = document.querySelector('#loading .s');
+    if (s) s.textContent = 'Still loading… if this does not clear in a few seconds, reload the page or add ?quality=low to the link.';
+  }, 12000);
+</script>
+</head>
+<body>
+<div id="scene" aria-label="3D neon city exploration game"></div>
+<div class="vignette"></div>
+<div id="flash" aria-hidden="true"></div>
+<div id="crosshair" aria-hidden="true"></div>
+
+<div id="hud" hidden>
+  <div class="hud-left">
+    <div class="hud-pill big" id="count">📸 0/12</div>
+    <div class="hud-pill">⏱ <span id="timer">0:00</span></div>
+    <div class="hud-pill" id="objective">📍 …</div>
+  </div>
+  <div id="compass" aria-label="Compass">N 0°</div>
+  <div class="hud-right">
+    <div class="hud-btns">
+      <button type="button" class="mini" data-time="day" title="Day (1)">☀</button>
+      <button type="button" class="mini active" data-time="sunset" title="Sunset (2)">🌇</button>
+      <button type="button" class="mini" data-time="night" title="Night (3)">🌙</button>
+      <button type="button" class="mini" id="listBtn" title="Landmark list (Tab)">📋</button>
+      <button type="button" class="mini" id="muteBtn" title="Mute (M)">🔊</button>
+      <button type="button" class="mini" id="pauseBtn" title="Pause (Esc)">⏸</button>
+    </div>
+    <canvas id="minimap" width="148" height="148" aria-label="Minimap"></canvas>
+  </div>
+  <div id="checklist" hidden>
+    <h2>Landmarks</h2>
+    <ul id="checkItems"></ul>
+  </div>
+  <div id="feed" aria-live="polite"></div>
+  <div id="landmarkCard" hidden aria-live="polite">
+    <div id="lmName">📸 Landmark</div>
+    <p id="lmDesc"></p>
+    <small id="lmCount"></small>
+  </div>
+</div>
+<div id="toast" hidden aria-live="polite"></div>
+
+<div id="touch" hidden>
+  <div id="joyZone" aria-label="Move joystick"></div>
+  <div id="joyBase"><div id="joyNub"></div></div>
+  <div class="touch-right">
+    <button type="button" id="tJump" aria-label="Jump">⬆</button>
+    <button type="button" id="tSprint" aria-label="Sprint">🏃</button>
+  </div>
+</div>
+
+<section id="startScreen" class="overlay">
+  <div class="card">
+    <p class="eyebrow">Golden hour in the neon district</p>
+    <h1>CITY <span>EXPLORER</span></h1>
+    <p class="sub">No chase, no timer panic — just you and the city. Walk the streets and discover all <strong>12 landmarks</strong>: the fountain, the obelisk, the night market, three spires and more. Follow the gold beacons and your minimap.</p>
+    <ul class="howto">
+      <li><strong>Walk</strong> WASD / arrows · <strong>Look</strong> mouse · <strong>Sprint</strong> Shift · <strong>Jump</strong> Space</li>
+      <li><strong>Time</strong> 1 / 2 / 3 &nbsp;·&nbsp; <strong>List</strong> Tab &nbsp;·&nbsp; <strong>Mute</strong> M &nbsp;·&nbsp; <strong>Pause</strong> Esc</li>
+      <li><strong>Touch</strong> left-thumb joystick, drag to look, buttons to sprint and jump</li>
+      <li>Traffic brakes for you. Mind the elevated train — and try the east ramp lookout.</li>
+    </ul>
+    <button type="button" id="startBtn" class="primary" disabled>Building the city…</button>
+    <p class="best-line" id="startBest" hidden></p>
+  </div>
+</section>
+
+<section id="winScreen" class="overlay" hidden>
+  <div class="card">
+    <p class="eyebrow">Tour complete</p>
+    <h1>ALL <span>12 FOUND</span></h1>
+    <p class="sub">You've seen the whole district — fountain to spires, market to mural. The city is yours now.</p>
+    <div class="stats">
+      <div><span id="statTime">0:00</span><small>tour time</small></div>
+      <div><span id="statFound">12/12</span><small>landmarks</small></div>
+    </div>
+    <p class="best-line" id="winBest"></p>
+    <button type="button" id="roamBtn" class="primary">Keep exploring</button>
+    <button type="button" id="againBtn" class="ghost">Play again</button>
+  </div>
+</section>
+
+<section id="pauseScreen" class="overlay" hidden>
+  <div class="card small">
+    <h1>Paused</h1>
+    <p class="sub">The city waits for you.</p>
+    <button type="button" id="resumeBtn" class="primary">Resume exploring</button>
+    <button type="button" id="restartBtn" class="ghost">Restart tour</button>
+  </div>
+</section>
+
+<div id="loading"><div><div class="t">CITY EXPLORER</div><div class="s">Pouring asphalt, raising towers, lighting the signs…</div></div></div>
+<div id="error" role="alert"></div>
+
+<script src="js/three.min.js?v=1"></script>
+<script src="js/app.js?v=1"></script>
+</body>
+</html>

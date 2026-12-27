@@ -1,0 +1,31 @@
+# City Explorer
+
+Walk a neon city built entirely in code and discover all **12 landmarks** — fountain park, obelisk plaza, night market, three spires, the elevated Neon Line, a mural wall, a clock tower and more. Golden hour drifts over the district; toggle day / sunset / night any time.
+
+No police. No chase. Just you and the city.
+
+## Play
+
+- **Walk** WASD / arrows · **Look** mouse (click to capture) · **Sprint** Shift · **Jump** Space
+- **Time of day** 1 / 2 / 3 · **Landmark list** Tab · **Mute** M · **Pause** Esc / P
+- **Touch:** left-thumb joystick, drag to look, on-screen sprint/jump buttons
+- Follow the gold beacons, the objective pill and the minimap. Step into a gold ring to photograph the landmark.
+- Finish the tour for your time; best tour is saved locally. Then keep exploring in free roam.
+
+## Tech
+
+- Three.js, everything procedural: canvas-generated facades (10 styles), asphalt, storefronts, neon signs, alpha-cut trees, extruded car bodies, PMREM environment reflections, soft shadows, fog, ACES tone mapping.
+- Living city: civilian traffic that brakes for you, pedestrians, cycling traffic lights, an elevated train loop, fountain spray, blinking spire beacons.
+- Synthesized WebAudio: city hum, footsteps, birdsong, camera shutter, discovery chimes, horns. No audio files.
+- Quality scaling for weak/software GPUs; bloom is desktop-only with a black-frame auto-fallback. Overrides: `?quality=low`, `?quality=high`, `?bloom=1`, `?bloom=0`.
+
+## Structure
+
+```
+index.html
+css/styles.css
+js/app.js        (city + game)
+js/three.min.js
+```
+
+Serve the folder with any static host.
