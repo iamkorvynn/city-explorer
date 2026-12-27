@@ -6,7 +6,7 @@ No police. No chase. Just you and the city.
 
 ## Play
 
-- **Walk** WASD / arrows · **Look** mouse (click to capture) · **Sprint** Shift · **Jump** Space
+- **Walk** WASD / arrows · **Look** mouse (click to capture) · **Sprint** Shift · **Jump** Space · **Camera** V toggles third-person (see your character) / first-person
 - **Time of day** 1 / 2 / 3 · **Landmark list** Tab · **Mute** M · **Pause** Esc / P
 - **Touch:** left-thumb joystick, drag to look, on-screen sprint/jump buttons
 - Follow the gold beacons, the objective pill and the minimap. Step into a gold ring to photograph the landmark.
@@ -15,6 +15,7 @@ No police. No chase. Just you and the city.
 ## Tech
 
 - Three.js, everything procedural: canvas-generated facades (10 styles), asphalt, storefronts, neon signs, alpha-cut trees, extruded car bodies, PMREM environment reflections, soft shadows, fog, ACES tone mapping.
+- Visible explorer character (code-built, animated walk/sprint/jump, backpack and backwards cap) with a third-person orbit camera that pulls in around buildings; V or the 🧍 HUD button switches to first person.
 - Living city: civilian traffic that brakes for you, pedestrians, cycling traffic lights, an elevated train loop, fountain spray, blinking spire beacons.
 - Synthesized WebAudio: city hum, footsteps, birdsong, camera shutter, discovery chimes, horns. No audio files.
 - Quality scaling for weak/software GPUs; bloom is desktop-only with a black-frame auto-fallback. Overrides: `?quality=low`, `?quality=high`, `?bloom=1`, `?bloom=0`.

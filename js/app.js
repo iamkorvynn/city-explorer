@@ -2482,6 +2482,262 @@ function startCityExplorer() {
       });
     }
   })();
+
+  /* ---------------- player character (visible in third person) ---------------- */
+  var hero = (function buildHero() {
+    function std(color, rough, extra) {
+      var o = { color: color, roughness: rough == null ? 0.85 : rough, metalness: 0.02 };
+      if (extra) Object.keys(extra).forEach(function (k) { o[k] = extra[k]; });
+      return new THREE.MeshStandardMaterial(o);
+    }
+    var jacketTex = canvasTex(256, 256, function (g, W, H) {
+      g.fillStyle = '#0e7c86'; g.fillRect(0, 0, W, H);
+      for (var i = 0; i < 900; i++) {
+        g.fillStyle = 'rgba(' + (rand() > 0.5 ? '255,255,255' : '0,30,40') + ',' + (0.03 + rand() * 0.05) + ')';
+        g.fillRect(rand() * W, rand() * H, 2, 2);
+      }
+      g.fillStyle = 'rgba(0,40,50,0.35)';
+      [42, 128, 214].forEach(function (x) { g.fillRect(x, 0, 3, H); });
+      g.fillStyle = '#ff7a18'; g.fillRect(0, H - 34, W, 16);
+      g.fillStyle = 'rgba(255,255,255,0.85)'; g.fillRect(0, H - 40, W, 4);
+    });
+    var jacketMat = new THREE.MeshStandardMaterial({ map: jacketTex, roughness: 0.82 });
+    var sleeveMat = std(0x0b6a73, 0.85);
+    var cuffMat = std(0xff7a18, 0.8);
+    var skinMat = std(0xc98a5e, 0.68);
+    var hairMat = std(0x191310, 0.95);
+    var pantsMat = std(0x27324a, 0.94);
+    var shoeMat = std(0xf2ede2, 0.65);
+    var soleMat = std(0xff7a18, 0.7);
+    var packMat = std(0x35415c, 0.9);
+    var packAccent = std(0xffb020, 0.8);
+    var darkMat = std(0x14171e, 0.6);
+
+    function mesh(geo, mat, x, y, z, parent) {
+      var m = new THREE.Mesh(geo, mat);
+      m.position.set(x || 0, y || 0, z || 0);
+      m.castShadow = !lowQ;
+      (parent || root).add(m);
+      return m;
+    }
+    function capsule(r, len, mat, x, y, z, parent) {
+      return mesh(new THREE.CapsuleGeometry(r, len, 5, 12), mat, x, y, z, parent);
+    }
+
+    var root = new THREE.Group();          // feet on ground, model faces +Z
+    var body = new THREE.Group();          // lean / bob / squash applied here
+    root.add(body);
+
+    // legs: hip pivot -> thigh -> knee pivot -> shin -> shoe
+    function makeLeg(side) {
+      var hip = new THREE.Group();
+      hip.position.set(0.115 * side, 0.94, 0);
+      body.add(hip);
+      var thigh = capsule(0.088, 0.3, pantsMat, 0, -0.21, 0, hip);
+      thigh.scale.z = 0.88;
+      var knee = new THREE.Group();
+      knee.position.set(0, -0.44, 0);
+      hip.add(knee);
+      var shin = capsule(0.068, 0.3, pantsMat, 0, -0.2, 0, knee);
+      shin.scale.z = 0.86;
+      // cuff + shoe (white trainer, orange sole, toe cap)
+      mesh(new THREE.CylinderGeometry(0.075, 0.082, 0.09, 12), cuffMat, 0, -0.4, 0, knee);
+      var shoe = mesh(boxGeo(0.125, 0.085, 0.29), shoeMat, 0, -0.465, 0.045, knee);
+      var toe = mesh(new THREE.SphereGeometry(0.064, 12, 10), shoeMat, 0, -0.465, 0.185, knee);
+      toe.scale.set(0.98, 0.66, 1);
+      mesh(boxGeo(0.135, 0.035, 0.31), soleMat, 0, -0.505, 0.05, knee);
+      return { hip: hip, knee: knee };
+    }
+    var legL = makeLeg(-1), legR = makeLeg(1);
+
+    // hips / belt
+    var hips = capsule(0.185, 0.1, pantsMat, 0, 0.97, 0, body);
+    hips.scale.set(1.06, 0.82, 0.78);
+    mesh(new THREE.CylinderGeometry(0.205, 0.215, 0.07, 16), darkMat, 0, 1.045, 0, body).scale.z = 0.78;
+
+    // torso: tapered jacket with chest, zipper, pockets, hood
+    var torso = new THREE.Group();
+    torso.position.set(0, 1.02, 0);
+    body.add(torso);
+    var chest = mesh(new THREE.CylinderGeometry(0.215, 0.185, 0.52, 18), jacketMat, 0, 0.27, 0, torso);
+    chest.scale.set(1.14, 1, 0.74);
+    var shoulders = capsule(0.13, 0.3, jacketMat, 0, 0.5, 0, torso);
+    shoulders.rotation.z = Math.PI / 2;
+    shoulders.scale.set(1, 1, 0.78);
+    mesh(boxGeo(0.035, 0.5, 0.02), darkMat, 0, 0.27, 0.163, torso);            // zipper
+    mesh(boxGeo(0.05, 0.09, 0.025), cuffMat, 0, 0.47, 0.168, torso);           // zip pull tab
+    [-1, 1].forEach(function (side) {
+      var pocket = mesh(boxGeo(0.13, 0.11, 0.03), sleeveMat, 0.13 * side, 0.1, 0.145, torso);
+      pocket.rotation.y = -0.28 * side;
+      mesh(boxGeo(0.13, 0.028, 0.034), cuffMat, 0.13 * side, 0.16, 0.148, torso).rotation.y = -0.28 * side;
+    });
+    var hood = capsule(0.115, 0.12, sleeveMat, 0, 0.52, -0.17, torso);          // hood resting behind neck
+    hood.rotation.x = 0.5; hood.scale.set(1.25, 1, 0.8);
+    mesh(new THREE.TorusGeometry(0.115, 0.038, 10, 20), cuffMat, 0, 0.555, 0.01, torso).rotation.x = Math.PI / 2 - 0.25; // collar
+
+    // backpack with straps, front pocket, reflective stripe, bottle
+    var pack = new THREE.Group();
+    pack.position.set(0, 0.3, -0.235);
+    torso.add(pack);
+    var packBody = capsule(0.17, 0.26, packMat, 0, 0, 0, pack);
+    packBody.scale.set(1.08, 1, 0.62);
+    var packPocket = capsule(0.11, 0.13, packAccent, 0, -0.1, -0.1, pack);
+    packPocket.scale.set(1.05, 1, 0.5);
+    mesh(boxGeo(0.3, 0.045, 0.02), std(0xe8f4ff, 0.35, { emissive: 0x9fc8e8, emissiveIntensity: 0.35 }), 0, 0.13, -0.115, pack);
+    mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.2, 12), std(0x2fb7c9, 0.3), 0.21, -0.08, -0.02, pack); // bottle
+    mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.05, 10), darkMat, 0.21, 0.045, -0.02, pack);
+    [-1, 1].forEach(function (side) {
+      var strap = mesh(boxGeo(0.07, 0.42, 0.025), packMat, 0.145 * side, 0.28, 0.155, torso);
+      strap.rotation.x = -0.1;
+      mesh(boxGeo(0.075, 0.05, 0.03), packAccent, 0.145 * side, 0.14, 0.165, torso);
+    });
+
+    // arms: shoulder pivot -> upper arm -> elbow pivot -> forearm -> hand
+    function makeArm(side) {
+      var shoulder = new THREE.Group();
+      shoulder.position.set(0.285 * side, 0.48, 0);
+      torso.add(shoulder);
+      var pad = mesh(new THREE.SphereGeometry(0.098, 14, 12), jacketMat, 0.01 * side, 0.01, 0, shoulder);
+      pad.scale.set(1, 1.12, 1);
+      capsule(0.072, 0.2, sleeveMat, 0.015 * side, -0.16, 0, shoulder);
+      var elbow = new THREE.Group();
+      elbow.position.set(0.02 * side, -0.32, 0);
+      shoulder.add(elbow);
+      capsule(0.06, 0.18, sleeveMat, 0, -0.14, 0, elbow);
+      mesh(new THREE.CylinderGeometry(0.066, 0.07, 0.07, 12), cuffMat, 0, -0.27, 0, elbow);
+      var hand = mesh(new THREE.SphereGeometry(0.062, 12, 10), skinMat, 0, -0.36, 0.01, elbow);
+      hand.scale.set(0.85, 1.18, 0.95);
+      shoulder.rotation.z = 0.1 * side; // arms hang slightly away from body
+      return { shoulder: shoulder, elbow: elbow, baseZ: 0.1 * side };
+    }
+    var armL = makeArm(-1), armR = makeArm(1);
+
+    // neck + head: face, ears, hair, cap
+    mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.12, 12), skinMat, 0, 0.6, 0.01, torso);
+    var headG = new THREE.Group();
+    headG.position.set(0, 0.66, 0.01);
+    torso.add(headG);
+    var head = mesh(new THREE.SphereGeometry(0.148, 20, 16), skinMat, 0, 0.1, 0, headG);
+    head.scale.set(0.94, 1.1, 0.98);
+    var jaw = mesh(new THREE.SphereGeometry(0.105, 16, 12), skinMat, 0, 0.005, 0.035, headG);
+    jaw.scale.set(0.92, 0.82, 0.9);
+    [-1, 1].forEach(function (side) {
+      var ear = mesh(new THREE.SphereGeometry(0.038, 10, 8), skinMat, 0.14 * side, 0.09, 0, headG);
+      ear.scale.set(0.45, 0.85, 0.65);
+      var eye = mesh(new THREE.SphereGeometry(0.016, 10, 8), darkMat, 0.052 * side, 0.125, 0.138, headG);
+      eye.castShadow = false;
+      var brow = mesh(boxGeo(0.045, 0.011, 0.012), hairMat, 0.054 * side, 0.165, 0.14, headG);
+      brow.rotation.z = -0.12 * side; brow.castShadow = false;
+    });
+    var nose = mesh(new THREE.SphereGeometry(0.026, 10, 8), skinMat, 0, 0.085, 0.15, headG);
+    nose.scale.set(0.8, 1.05, 0.9);
+    var mouth = mesh(boxGeo(0.052, 0.012, 0.012), std(0x8a4a3c, 0.7), 0, 0.022, 0.132, headG);
+    mouth.castShadow = false;
+    // hair: swept cap of hair under a backwards cap
+    var hair = mesh(new THREE.SphereGeometry(0.154, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat, 0, 0.115, -0.012, headG);
+    hair.scale.set(0.97, 1.08, 1);
+    var fringe = capsule(0.034, 0.09, hairMat, 0.035, 0.232, 0.105, headG);
+    fringe.rotation.z = Math.PI / 2 - 0.25; fringe.rotation.y = 0.2; fringe.scale.z = 0.7;
+    var capTop = mesh(new THREE.SphereGeometry(0.158, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.42),
+      std(0xff7a18, 0.82), 0, 0.135, -0.008, headG);
+    capTop.scale.set(0.98, 0.92, 1.02);
+    var brim = mesh(new THREE.CylinderGeometry(0.13, 0.145, 0.018, 18, 1, false, -0.4, 1.9),
+      std(0xe8640f, 0.82), 0, 0.185, -0.17, headG); // backwards brim
+    brim.rotation.y = Math.PI + 0.95; brim.scale.set(1, 1, 1.35);
+    mesh(new THREE.SphereGeometry(0.028, 10, 8), darkMat, 0, 0.278, -0.008, headG); // cap button
+
+    root.traverse(function (o) { if (o.isMesh) o.receiveShadow = false; });
+    scene.add(root);
+
+    // soft contact shadow (also carries the look on lowQ where sun shadows are off)
+    var blob = new THREE.Mesh(
+      new THREE.CircleGeometry(0.44, 24),
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false })
+    );
+    blob.rotation.x = -Math.PI / 2;
+    blob.renderOrder = 2;
+    scene.add(blob);
+
+    return {
+      root: root, body: body, torso: torso, headG: headG, blob: blob,
+      armL: armL, armR: armR, legL: legL, legR: legR,
+      phase: 0, moveAmt: 0, airAmt: 0, faceYaw: Math.PI
+    };
+  })();
+  var camMode = 'third'; // 'third' | 'first'
+  function setCamMode(mode, silent) {
+    camMode = mode === 'first' ? 'first' : 'third';
+    hero.root.visible = camMode === 'third';
+    hero.blob.visible = camMode === 'third';
+    var ch = document.getElementById('crosshair');
+    if (ch) ch.style.display = camMode === 'first' ? '' : 'none';
+    var btn = document.getElementById('camBtn');
+    if (btn) {
+      btn.textContent = camMode === 'third' ? '🧍' : '👁';
+      btn.classList.toggle('active', camMode === 'third');
+    }
+    if (!silent && typeof toast === 'function') {
+      toast(camMode === 'third' ? '🧍 Third person' : '👁 First person', 1300);
+    }
+  }
+  function toggleCamMode() { setCamMode(camMode === 'third' ? 'first' : 'third'); }
+  function updateHero(dt, t) {
+    var speed = Math.hypot(player.vx, player.vz);
+    var sprinting = (keys['shift'] || touchBtns.sprint) && speed > 6;
+    // face movement direction, turning smoothly
+    if (speed > 0.7) {
+      var targetFace = Math.atan2(player.vx, player.vz);
+      hero.faceYaw += angWrap(targetFace - hero.faceYaw) * (1 - Math.exp(-dt * 11));
+    }
+    hero.root.position.set(player.x, player.y, player.z);
+    hero.root.rotation.y = hero.faceYaw;
+    // contact shadow stays on the ground while jumping
+    var gy = groundHeightAt(player.x, player.z);
+    var airH = Math.max(0, player.y - gy);
+    hero.blob.position.set(player.x, gy + 0.025, player.z);
+    var blobS = clamp(1 - airH * 0.22, 0.45, 1);
+    hero.blob.scale.set(blobS, blobS, 1);
+    hero.blob.material.opacity = 0.3 * blobS;
+    if (camMode !== 'third') return;
+
+    var moveTarget = player.grounded ? clamp(speed / 5.1, 0, 1.45) : 0;
+    hero.moveAmt = lerp(hero.moveAmt, moveTarget, 1 - Math.exp(-dt * 9));
+    hero.airAmt = lerp(hero.airAmt, player.grounded ? 0 : 1, 1 - Math.exp(-dt * 10));
+    if (player.grounded && speed > 0.4) hero.phase += dt * (2.4 + speed * 1.28);
+    var ph = hero.phase, amt = hero.moveAmt, air = hero.airAmt;
+    var swing = Math.sin(ph), swing2 = Math.sin(ph + Math.PI);
+    var legAmp = 0.72 * Math.min(amt, 1.25);
+    // legs + knees (knee bends most while that leg swings forward)
+    hero.legL.hip.rotation.x = swing * legAmp - air * 0.85;
+    hero.legR.hip.rotation.x = swing2 * legAmp + air * 0.55;
+    hero.legL.knee.rotation.x = (0.14 + Math.max(0, -Math.cos(ph)) * 0.95) * amt + air * 1.15;
+    hero.legR.knee.rotation.x = (0.14 + Math.max(0, Math.cos(ph)) * 0.95) * amt + air * 0.35;
+    // arms counter-swing, elbows bent more when sprinting; thrown up in the air
+    var armAmp = 0.62 * Math.min(amt, 1.3);
+    hero.armL.shoulder.rotation.x = swing2 * armAmp - air * 2.35;
+    hero.armR.shoulder.rotation.x = swing * armAmp - air * 2.05;
+    hero.armL.shoulder.rotation.z = hero.armL.baseZ - air * 0.55 - amt * 0.06;
+    hero.armR.shoulder.rotation.z = hero.armR.baseZ + air * 0.55 + amt * 0.06;
+    var elbowBase = -0.28 - amt * 0.55;
+    hero.armL.elbow.rotation.x = elbowBase + Math.max(0, swing) * 0.35 * amt - air * 0.3;
+    hero.armR.elbow.rotation.x = elbowBase + Math.max(0, swing2) * 0.35 * amt - air * 0.3;
+    // body: bob, forward lean, idle breathing, landing squash
+    var bob = Math.abs(Math.cos(ph)) * 0.055 * amt;
+    var breathe = Math.sin(t * 1.9) * 0.012 * (1 - Math.min(amt, 1));
+    hero.body.position.y = bob + breathe - air * 0.03;
+    hero.body.rotation.x = amt * (sprinting ? 0.21 : 0.09) + air * 0.08;
+    hero.body.rotation.z = Math.sin(ph) * 0.045 * amt;
+    hero.body.rotation.y = Math.sin(ph) * 0.09 * amt;
+    hero.torso.rotation.y = -Math.sin(ph) * 0.07 * amt;
+    hero.headG.rotation.x = -amt * 0.07 + Math.sin(t * 0.7) * 0.03 * (1 - Math.min(amt, 1)) - air * 0.12;
+    hero.headG.rotation.y = Math.sin(t * 0.45) * 0.14 * (1 - Math.min(amt, 1));
+    if (player.landSquash > 0.003) {
+      var sq = player.landSquash;
+      hero.body.scale.set(1 + sq * 0.07, 1 - sq * 0.13, 1 + sq * 0.07);
+      player.landSquash *= Math.exp(-dt * 9);
+    } else hero.body.scale.set(1, 1, 1);
+  }
+
   /* ---------------- environment presets (day / sunset / night) ---------------- */
   function C(hex) { return new THREE.Color(hex); }
   var PRESETS = {
@@ -2856,7 +3112,7 @@ function startCityExplorer() {
   };
   var player = {
     x: SPAWN.x, z: SPAWN.z, y: 0, vy: 0, grounded: true,
-    yaw: SPAWN.yaw, pitch: 0, vx: 0, vz: 0, bobPhase: 0, bobAmt: 0, stepSide: 1
+    yaw: SPAWN.yaw, pitch: -0.08, vx: 0, vz: 0, bobPhase: 0, bobAmt: 0, stepSide: 1, landSquash: 0
   };
 
   /* ---------------- collision / ground ---------------- */
@@ -3040,7 +3296,9 @@ function startCityExplorer() {
     game.time = 0; game.found = 0; game.freeRoam = false; game.shake = 0;
     player.x = SPAWN.x; player.z = SPAWN.z; player.y = groundHeightAt(SPAWN.x, SPAWN.z);
     player.vy = 0; player.vx = 0; player.vz = 0;
-    player.yaw = SPAWN.yaw; player.pitch = 0; player.bobAmt = 0;
+    player.yaw = SPAWN.yaw; player.pitch = -0.08; player.bobAmt = 0; player.landSquash = 0;
+    hero.faceYaw = Math.PI; hero.phase = 0; hero.moveAmt = 0; hero.airAmt = 0;
+    camSnap = true;
     resetMarkers();
     buildChecklist();
     el.count.textContent = '📸 0/' + LANDMARKS.length;
@@ -3144,6 +3402,7 @@ function startCityExplorer() {
     keys[k] = true;
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].indexOf(k) >= 0) e.preventDefault();
     if (k === 'm') { initAudio(); setMuted(!audio.muted); }
+    if (k === 'v' && !e.repeat) toggleCamMode();
     if (k === '1') setTimeOfDay('day', true);
     if (k === '2') setTimeOfDay('sunset', true);
     if (k === '3') setTimeOfDay('night', true);
@@ -3245,6 +3504,7 @@ function startCityExplorer() {
   document.getElementById('pauseBtn').addEventListener('click', function () {
     if (game.state === 'playing') pauseGame();
   });
+  document.getElementById('camBtn').addEventListener('click', function () { toggleCamMode(); });
   document.getElementById('listBtn').addEventListener('click', function () {
     el.checklist.hidden = !el.checklist.hidden;
   });
@@ -3290,7 +3550,7 @@ function startCityExplorer() {
       if (player.y <= groundY) {
         player.y = groundY;
         player.vy = 0;
-        if (!player.grounded) noiseBurst(0.1, 500, 0.09); // landing thud
+        if (!player.grounded) { noiseBurst(0.1, 500, 0.09); player.landSquash = 1; } // landing thud + squash
         player.grounded = true;
       }
     } else {
@@ -3424,6 +3684,7 @@ function startCityExplorer() {
 
   /* ---------------- camera ---------------- */
   var camPos = new THREE.Vector3(38, 24, 58);
+  var camSnap = true;
   var camTarget = new THREE.Vector3();
   function sightBlockT(ax, ay, az, bx, by, bz) {
     var dx = bx - ax, dz = bz - az;
@@ -3463,6 +3724,38 @@ function startCityExplorer() {
       camera.position.copy(camTarget).lerp(camPos, Math.max(0.24, mt * 0.94));
       camera.lookAt(camTarget);
       camera.fov = lerp(camera.fov, 58, dt * 2);
+      camera.updateProjectionMatrix();
+      return;
+    }
+    if (camMode === 'third') {
+      var effPitch = clamp(player.pitch, -1.05, 0.5);
+      var cp = Math.cos(effPitch), sp = Math.sin(effPitch);
+      var fwdX = -Math.sin(player.yaw) * cp, fwdY = sp, fwdZ = -Math.cos(player.yaw) * cp;
+      var rightX = Math.cos(player.yaw), rightZ = -Math.sin(player.yaw);
+      var tx = player.x + rightX * 0.45, ty = player.y + 1.52, tz = player.z + rightZ * 0.45;
+      var dist = 5.4;
+      var dxp = tx - fwdX * dist, dyp = ty - fwdY * dist, dzp = tz - fwdZ * dist;
+      var floorY = groundHeightAt(dxp, dzp) + 0.4;
+      if (dyp < floorY) dyp = floorY;
+      var blockT = sightBlockT(tx, ty, tz, dxp, dyp, dzp);
+      var useT = Math.max(0.2, Math.min(1, blockT * 0.92));
+      var gx = tx + (dxp - tx) * useT, gy2 = ty + (dyp - ty) * useT, gz = tz + (dzp - tz) * useT;
+      if (camSnap) { camera.position.set(gx, gy2, gz); camSnap = false; }
+      else {
+        var k = 1 - Math.exp(-dt * (blockT < 1 ? 26 : 15));
+        camera.position.x = lerp(camera.position.x, gx, k);
+        camera.position.y = lerp(camera.position.y, gy2, k);
+        camera.position.z = lerp(camera.position.z, gz, k);
+      }
+      if (game.shake > 0.003) {
+        camera.position.x += (Math.random() - 0.5) * game.shake * 0.24;
+        camera.position.y += (Math.random() - 0.5) * game.shake * 0.18;
+        game.shake *= Math.exp(-dt * 5.2);
+      }
+      camTarget.set(tx + fwdX * 1.6, ty + fwdY * 1.6 - 0.06, tz + fwdZ * 1.6);
+      camera.lookAt(camTarget);
+      var sprinting3 = (keys['shift'] || touchBtns.sprint) && Math.hypot(player.vx, player.vz) > 6;
+      camera.fov = lerp(camera.fov, sprinting3 ? 71 : 66, 1 - Math.exp(-dt * 4));
       camera.updateProjectionMatrix();
       return;
     }
@@ -3531,6 +3824,7 @@ function startCityExplorer() {
 
   /* ---------------- main loop ---------------- */
   resetRun();
+  setCamMode('third', true);
   showBest();
   applyEnv(10); // snap to sunset
   var startMs = performance.now(), lastMs = startMs;
@@ -3579,6 +3873,7 @@ function startCityExplorer() {
           audio.humGain.gain.setTargetAtTime(0.042, audio.ctx.currentTime, 0.4);
         }
       }
+      updateHero(Math.min(dt, 0.05), t);
       updateCamera(Math.min(dt, 0.05), t);
     }
 
@@ -3617,8 +3912,10 @@ function startCityExplorer() {
       player.grounded = true;
       if (yaw != null) player.yaw = yaw;
       if (pitch != null) player.pitch = pitch;
+      hero.faceYaw = Math.atan2(-Math.sin(player.yaw), -Math.cos(player.yaw)); camSnap = true;
     },
-    keys: keys, joy: joy, touchBtns: touchBtns,
+    keys: keys, joy: joy, touchBtns: touchBtns, hero: hero,
+    getCamMode: function () { return camMode; }, setCamMode: setCamMode, toggleCamMode: toggleCamMode,
     quality: { lowQ: lowQ, renderer: rendererName, isTouch: isTouch },
     isBloomOn: function () { return !!composer; },
     colliders: colliders.length

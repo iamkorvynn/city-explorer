@@ -7,7 +7,7 @@
 <link rel="icon" href="data:," />
 <title>City Explorer — 12 Landmarks</title>
 <meta name="description" content="Walk a neon city built entirely in code. Discover all 12 landmarks — fountain park, obelisk plaza, night market, spires and more — from golden hour to night." />
-<link rel="stylesheet" href="css/styles.css?v=1" />
+<link rel="stylesheet" href="css/styles.css?v=2" />
 <script>
   window.__ceBooted = false;
   window.addEventListener('error', function (e) {
@@ -43,6 +43,7 @@
       <button type="button" class="mini" data-time="day" title="Day (1)">☀</button>
       <button type="button" class="mini active" data-time="sunset" title="Sunset (2)">🌇</button>
       <button type="button" class="mini" data-time="night" title="Night (3)">🌙</button>
+      <button type="button" class="mini active" id="camBtn" title="Camera: third / first person (V)">🧍</button>
       <button type="button" class="mini" id="listBtn" title="Landmark list (Tab)">📋</button>
       <button type="button" class="mini" id="muteBtn" title="Mute (M)">🔊</button>
       <button type="button" class="mini" id="pauseBtn" title="Pause (Esc)">⏸</button>
@@ -77,7 +78,7 @@
     <h1>CITY <span>EXPLORER</span></h1>
     <p class="sub">No chase, no timer panic — just you and the city. Walk the streets and discover all <strong>12 landmarks</strong>: the fountain, the obelisk, the night market, three spires and more. Follow the gold beacons and your minimap.</p>
     <ul class="howto">
-      <li><strong>Walk</strong> WASD / arrows · <strong>Look</strong> mouse · <strong>Sprint</strong> Shift · <strong>Jump</strong> Space</li>
+      <li><strong>Walk</strong> WASD / arrows · <strong>Look</strong> mouse · <strong>Sprint</strong> Shift · <strong>Jump</strong> Space · <strong>Camera</strong> V (third / first person)</li>
       <li><strong>Time</strong> 1 / 2 / 3 &nbsp;·&nbsp; <strong>List</strong> Tab &nbsp;·&nbsp; <strong>Mute</strong> M &nbsp;·&nbsp; <strong>Pause</strong> Esc</li>
       <li><strong>Touch</strong> left-thumb joystick, drag to look, buttons to sprint and jump</li>
       <li>Traffic brakes for you. Mind the elevated train — and try the east ramp lookout.</li>
@@ -115,6 +116,6 @@
 <div id="error" role="alert"></div>
 
 <script src="js/three.min.js?v=1"></script>
-<script src="js/app.js?v=1"></script>
+<script src="js/app.js?v=2"></script>
 </body>
 </html>
