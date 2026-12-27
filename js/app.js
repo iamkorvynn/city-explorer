@@ -3090,8 +3090,151 @@ function startCityExplorer() {
     return {
       root: root, body: body, torso: torso, torsoMesh: torsoMesh, headG: headG, blob: blob,
       armL: armL, armR: armR, legL: legL, legR: legR, updateScarf: updateScarf,
-      phase: 0, moveAmt: 0, airAmt: 0, sprintAmt: 0, faceYaw: Math.PI
+      phase: 0, moveAmt: 0, airAmt: 0, sprintAmt: 0, faceYaw: Math.PI,
+      sculptReady: false, sculptFailed: false, mixer: null, actions: {},
+      curAnim: '', attackT: -1
     };
+  })();
+
+  /* ---------------- player character: sculpted ninja (GLB) ----------------
+     Numaan's sculpted/painted ninja (ninja-rigged.glb, 1.8 m, 17-bone rig,
+     Idle/Walk/Run/Attack clips; Walk+Run retargeted from his FBXs, Idle+Attack
+     hand-made, no Jump clip). The city bundles a non-module Three.js build with
+     no GLTFLoader, so this is a small purpose-built GLB reader for this asset
+     (one skinned mesh, vertex colours, LINEAR/STEP bone tracks) using the
+     bundled THREE classes. If the GLB fails to load for any reason, the
+     code-built moonlit ninja above stays as the player. */
+  var sculpt = new THREE.Group(); // inside hero.root: inherits position/facing
+  hero.root.add(sculpt);
+  hero.sculpt = sculpt;
+  function playSculpt(name, fade) {
+    if (!hero.actions[name] || hero.curAnim === name) return;
+    var next = hero.actions[name];
+    next.reset().setEffectiveWeight(1).fadeIn(fade == null ? 0.22 : fade).play();
+    if (hero.curAnim && hero.actions[hero.curAnim]) hero.actions[hero.curAnim].fadeOut(fade == null ? 0.22 : fade);
+    hero.curAnim = name;
+  }
+  hero.tryAttack = function () {
+    if (!hero.sculptReady || hero.attackT >= 0 || camMode !== 'third') return;
+    if (game.state !== 'playing' || !player.grounded) return;
+    hero.attackT = 0;
+    playSculpt('Attack', 0.08);
+  };
+  (function loadSculptedNinja() {
+    function fail(err) {
+      hero.sculptFailed = true;
+      if (window.console) console.warn('Sculpted ninja GLB failed, keeping code ninja:', err);
+    }
+    if (!window.fetch) { fail('no fetch'); return; }
+    fetch('ninja-rigged.glb').then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      var dv = new DataView(buf);
+      if (dv.getUint32(0, true) !== 0x46546c67) throw new Error('not a GLB');
+      var off = 12, json = null, bin = null;
+      while (off < buf.byteLength) {
+        var len = dv.getUint32(off, true), type = dv.getUint32(off + 4, true);
+        var chunk = buf.slice(off + 8, off + 8 + len);
+        if (type === 0x4e4f534a) json = JSON.parse(new TextDecoder().decode(chunk));
+        else if (type === 0x004e4942) bin = chunk;
+        off += 8 + len;
+      }
+      if (!json || !bin) throw new Error('missing GLB chunks');
+      var COMP = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
+      var SIZE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
+      function accessor(idx) {
+        var a = json.accessors[idx], bv = json.bufferViews[a.bufferView];
+        var n = SIZE[a.type], Arr = COMP[a.componentType];
+        var start = (bv.byteOffset || 0) + (a.byteOffset || 0);
+        var stride = bv.byteStride || n * Arr.BYTES_PER_ELEMENT;
+        if (stride === n * Arr.BYTES_PER_ELEMENT) {
+          return new Arr(bin, start, a.count * n);
+        }
+        var out = new Arr(a.count * n);
+        for (var i = 0; i < a.count; i++) {
+          var src = new Arr(bin, start + i * stride, n);
+          out.set(src, i * n);
+        }
+        return out;
+      }
+      // nodes -> bones/objects (dots in names like upper_arm.L break track
+      // name parsing, so they become upper_arm_L everywhere)
+      var nodes = json.nodes.map(function (nd) {
+        var isJoint = json.skins[0].joints.indexOf(json.nodes.indexOf(nd)) >= 0;
+        var o = isJoint ? new THREE.Bone() : new THREE.Object3D();
+        o.name = (nd.name || '').replace(/\./g, '_');
+        if (nd.translation) o.position.fromArray(nd.translation);
+        if (nd.rotation) o.quaternion.fromArray(nd.rotation);
+        if (nd.scale) o.scale.fromArray(nd.scale);
+        return o;
+      });
+      json.nodes.forEach(function (nd, i) {
+        (nd.children || []).forEach(function (c) { nodes[i].add(nodes[c]); });
+      });
+      // skinned mesh
+      var prim = json.meshes[0].primitives[0];
+      var geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(accessor(prim.attributes.POSITION), 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(accessor(prim.attributes.NORMAL), 3));
+      if (prim.attributes.COLOR_0 != null) {
+        geo.setAttribute('color', new THREE.BufferAttribute(accessor(prim.attributes.COLOR_0), 3));
+      }
+      var joints = accessor(prim.attributes.JOINTS_0);
+      geo.setAttribute('skinIndex', new THREE.BufferAttribute(new Uint16Array(joints), 4));
+      geo.setAttribute('skinWeight', new THREE.BufferAttribute(accessor(prim.attributes.WEIGHTS_0), 4));
+      geo.setIndex(new THREE.BufferAttribute(accessor(prim.indices), 1));
+      var matDef = (json.materials[0] || {}).pbrMetallicRoughness || {};
+      var mesh = new THREE.SkinnedMesh(geo, new THREE.MeshStandardMaterial({
+        vertexColors: true, side: THREE.DoubleSide,
+        roughness: matDef.roughnessFactor != null ? matDef.roughnessFactor : 0.48,
+        metalness: matDef.metallicFactor != null ? matDef.metallicFactor : 0.08,
+        envMapIntensity: 0.7
+      }));
+      mesh.castShadow = !lowQ;
+      mesh.frustumCulled = false;
+      var skin = json.skins[0];
+      var ibm = accessor(skin.inverseBindMatrices);
+      var boneInverses = skin.joints.map(function (_, i) {
+        return new THREE.Matrix4().fromArray(ibm, i * 16);
+      });
+      var skeleton = new THREE.Skeleton(
+        skin.joints.map(function (j) { return nodes[j]; }), boneInverses);
+      sculpt.add(mesh);
+      sculpt.add(nodes[skin.joints[0]]); // hips root bone (armature child in the GLB)
+      mesh.bind(skeleton, new THREE.Matrix4()); // identity bind: geometry is model-space
+      // animation clips
+      hero.mixer = new THREE.AnimationMixer(sculpt);
+      (json.animations || []).forEach(function (anim) {
+        var t0 = Infinity;
+        anim.samplers.forEach(function (sm) {
+          var times = accessor(sm.input);
+          if (times.length && times[0] < t0) t0 = times[0];
+        });
+        var tracks = anim.channels.map(function (ch) {
+          var sm = anim.samplers[ch.sampler];
+          var times = Float32Array.from(accessor(sm.input), function (v) { return v - t0; });
+          var values = Float32Array.from(accessor(sm.output));
+          var nodeName = (json.nodes[ch.target.node].name || '').replace(/\./g, '_');
+          var interp = sm.interpolation === 'STEP' ? THREE.InterpolateDiscrete : THREE.InterpolateLinear;
+          if (ch.target.path === 'rotation') {
+            return new THREE.QuaternionKeyframeTrack(nodeName + '.quaternion', times, values, interp);
+          }
+          var prop = ch.target.path === 'translation' ? 'position' : 'scale';
+          return new THREE.VectorKeyframeTrack(nodeName + '.' + prop, times, values, interp);
+        });
+        var clip = new THREE.AnimationClip(anim.name, -1, tracks);
+        var action = hero.mixer.clipAction(clip);
+        if (anim.name === 'Attack') {
+          action.setLoop(THREE.LoopOnce);
+          action.clampWhenFinished = true;
+        }
+        hero.actions[anim.name] = action;
+      });
+      hero.body.visible = false; // sculpted ninja replaces the code ninja
+      hero.sculptReady = true;
+      playSculpt('Idle', 0.01);
+    }).catch(fail);
   })();
   var camMode = 'third'; // 'third' | 'first'
   function setCamMode(mode, silent) {
@@ -3127,6 +3270,33 @@ function startCityExplorer() {
     var blobS = clamp(1 - airH * 0.22, 0.45, 1);
     hero.blob.scale.set(blobS, blobS, 1);
     hero.blob.material.opacity = 0.44 * blobS;
+    if (hero.sculptReady) {
+      // sculpted ninja: clip state machine. City walk speed is 5.1 m/s (a jog),
+      // far above the Walk cycle's ~1.1 m/s stride, so Walk covers slow/
+      // partial-joystick movement and Run (stride-matched) covers full pace;
+      // sprint (9.2 m/s) is Run played faster. Jump has no clip: the current
+      // cycle keeps playing slowed, with a lean by vertical velocity.
+      var sprintingS = (keys['shift'] || touchBtns.sprint) && speed > 6;
+      if (hero.attackT >= 0) {
+        hero.attackT += dt;
+        if (hero.attackT >= 0.88) { hero.attackT = -1; hero.curAnim = ''; }
+      } else if (!player.grounded) {
+        if (hero.curAnim !== 'Walk' && hero.curAnim !== 'Run') playSculpt(speed > 3.4 ? 'Run' : 'Idle');
+      } else if (speed < 0.35) playSculpt('Idle');
+      else if (sprintingS || speed >= 3.4) playSculpt('Run');
+      else playSculpt('Walk');
+      if (hero.actions.Walk) hero.actions.Walk.timeScale = clamp(speed / 1.1, 0.55, 3.1);
+      if (hero.actions.Run) hero.actions.Run.timeScale = clamp(speed / 6.6, 0.55, 1.45);
+      hero.sculpt.rotation.x = player.grounded ? 0
+        : clamp(-player.vy * 0.022, -0.16, 0.22);
+      if (player.landSquash > 0.003) {
+        var sqS = player.landSquash;
+        hero.sculpt.scale.set(1 + sqS * 0.06, 1 - sqS * 0.12, 1 + sqS * 0.06);
+        player.landSquash *= Math.exp(-dt * 9);
+      } else hero.sculpt.scale.set(1, 1, 1);
+      if (hero.mixer) hero.mixer.update(dt);
+      return;
+    }
     if (camMode !== 'third') return;
 
     hero.sprintAmt = lerp(hero.sprintAmt, sprinting ? clamp((speed - 6) / 3.2, 0, 1) : 0,
@@ -3865,7 +4035,7 @@ function startCityExplorer() {
     player.x = SPAWN.x; player.z = SPAWN.z; player.y = groundHeightAt(SPAWN.x, SPAWN.z);
     player.vy = 0; player.vx = 0; player.vz = 0;
     player.yaw = SPAWN.yaw; player.pitch = -0.08; player.bobAmt = 0; player.landSquash = 0;
-    hero.faceYaw = Math.PI; hero.phase = 0; hero.moveAmt = 0; hero.airAmt = 0; hero.sprintAmt = 0;
+    hero.faceYaw = Math.PI; hero.attackT = -1; hero.phase = 0; hero.moveAmt = 0; hero.airAmt = 0; hero.sprintAmt = 0;
     camSnap = true;
     resetMarkers();
     buildChecklist();
@@ -3971,6 +4141,7 @@ function startCityExplorer() {
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].indexOf(k) >= 0) e.preventDefault();
     if (k === 'm') { initAudio(); setMuted(!audio.muted); }
     if (k === 'v' && !e.repeat) toggleCamMode();
+    if (k === 'f' && !e.repeat) hero.tryAttack();
     if (k === '1') setTimeOfDay('day', true);
     if (k === '2') setTimeOfDay('sunset', true);
     if (k === '3') setTimeOfDay('night', true);
@@ -4073,6 +4244,10 @@ function startCityExplorer() {
     if (game.state === 'playing') pauseGame();
   });
   document.getElementById('camBtn').addEventListener('click', function () { toggleCamMode(); });
+  var tAttackBtn = document.getElementById('tAttack');
+  if (tAttackBtn) tAttackBtn.addEventListener('pointerdown', function (e) {
+    e.preventDefault(); initAudio(); hero.tryAttack();
+  });
   document.getElementById('listBtn').addEventListener('click', function () {
     el.checklist.hidden = !el.checklist.hidden;
   });
