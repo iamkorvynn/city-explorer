@@ -2810,170 +2810,272 @@ function startCityExplorer() {
     }
   })();
 
-  /* ---------------- player character (visible in third person) ---------------- */
+  /* ---------------- player character: moonlit ninja ----------------
+     Ported from Numaan's uploaded Moonlit_ninja_in_3D.html: lathe-geometry
+     tapered limbs with cloth-fold ripple, weave/grain bump textures,
+     cloth/dark/leather/armor/red/skin/steel/gold materials, red scarf +
+     belt + headband, shoulder plates, arm/shin armor guards, drawn katana
+     in the right hand and a sheathed katana on the back. Original units
+     scaled by NS so the ninja stands ~1.75 m; the static pose is re-rigged
+     into jointed groups for idle/walk/sprint/jump animation. */
   var hero = (function buildHero() {
-    function std(color, rough, extra) {
-      var o = { color: color, roughness: rough == null ? 0.85 : rough, metalness: 0.02 };
-      if (extra) Object.keys(extra).forEach(function (k) { o[k] = extra[k]; });
-      return new THREE.MeshStandardMaterial(o);
-    }
-    var jacketTex = canvasTex(256, 256, function (g, W, H) {
-      g.fillStyle = '#0e7c86'; g.fillRect(0, 0, W, H);
-      for (var i = 0; i < 900; i++) {
-        g.fillStyle = 'rgba(' + (rand() > 0.5 ? '255,255,255' : '0,30,40') + ',' + (0.03 + rand() * 0.05) + ')';
-        g.fillRect(rand() * W, rand() * H, 2, 2);
+    var NS = 0.524; // original model units -> metres (3.34 units tall)
+    function noiseTex(weave, rep) {
+      var c = document.createElement('canvas'); c.width = c.height = 256;
+      var g = c.getContext('2d');
+      for (var y = 0; y < 256; y += 2) for (var x = 0; x < 256; x += 2) {
+        var v = 100 + rand() * 70 + (weave && (x + y) % 8 < 4 ? 60 : 0);
+        g.fillStyle = 'rgb(' + (v | 0) + ',' + (v | 0) + ',' + (v | 0) + ')';
+        g.fillRect(x, y, 2, 2);
       }
-      g.fillStyle = 'rgba(0,40,50,0.35)';
-      [42, 128, 214].forEach(function (x) { g.fillRect(x, 0, 3, H); });
-      g.fillStyle = '#ff7a18'; g.fillRect(0, H - 34, W, 16);
-      g.fillStyle = 'rgba(255,255,255,0.85)'; g.fillRect(0, H - 40, W, 4);
-    });
-    var jacketMat = new THREE.MeshStandardMaterial({ map: jacketTex, roughness: 0.82 });
-    var sleeveMat = std(0x0b6a73, 0.85);
-    var cuffMat = std(0xff7a18, 0.8);
-    var skinMat = std(0xc98a5e, 0.68);
-    var hairMat = std(0x191310, 0.95);
-    var pantsMat = std(0x27324a, 0.94);
-    var shoeMat = std(0xf2ede2, 0.65);
-    var soleMat = std(0xff7a18, 0.7);
-    var packMat = std(0x35415c, 0.9);
-    var packAccent = std(0xffb020, 0.8);
-    var darkMat = std(0x14171e, 0.6);
-
-    function mesh(geo, mat, x, y, z, parent) {
-      var m = new THREE.Mesh(geo, mat);
-      m.position.set(x || 0, y || 0, z || 0);
-      m.castShadow = !lowQ;
-      (parent || root).add(m);
-      return m;
+      var t = new THREE.CanvasTexture(c);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep, rep);
+      t.colorSpace = THREE.NoColorSpace;
+      return t;
     }
-    function capsule(r, len, mat, x, y, z, parent) {
-      return mesh(new THREE.CapsuleGeometry(r, len, 5, 12), mat, x, y, z, parent);
+    var weave = noiseTex(true, 4), grain = noiseTex(false, 3);
+    function M(color, rough, metal, bump, s) {
+      return new THREE.MeshStandardMaterial({
+        color: color, roughness: rough, metalness: metal,
+        bumpMap: bump || null, bumpScale: s == null ? 0.004 : s,
+        side: THREE.DoubleSide, envMapIntensity: metal > 0.3 ? 1.25 : 0.7
+      });
     }
+    var cloth = M(0x2b3444, 0.92, 0, weave), dark = M(0x171d28, 0.95, 0, weave),
+      leather = M(0x2b1d17, 0.55, 0.1, grain), armor = M(0x4a5462, 0.38, 0.75, grain, 0.002),
+      red = M(0xa81826, 0.8, 0, weave), skin = M(0xb98067, 0.6, 0, grain, 0.0015),
+      steel = M(0xdfe6ee, 0.18, 1, grain, 0.0005), gold = M(0x9a7a3a, 0.35, 0.9, grain);
 
     var root = new THREE.Group();          // feet on ground, model faces +Z
     var body = new THREE.Group();          // lean / bob / squash applied here
     root.add(body);
 
-    // legs: hip pivot -> thigh -> knee pivot -> shin -> shoe
-    function makeLeg(side) {
+    function add(geo, mat, x, y, z, parent) {
+      var m = new THREE.Mesh(geo, mat);
+      m.position.set(x || 0, y || 0, z || 0);
+      m.castShadow = !lowQ; m.receiveShadow = false;
+      (parent || body).add(m);
+      return m;
+    }
+    function aim(m, a, b) {
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0),
+        b.clone().sub(a).normalize());
+      return m;
+    }
+    // tapered, muscle-shaped segment with cloth folds (original limb())
+    function limb(a, b, r1, r2, mat, parent, bulge, fold) {
+      if (bulge == null) bulge = 0.14;
+      if (fold == null) fold = 0.004;
+      var L = a.distanceTo(b), p = [new THREE.Vector2(0.001, -r1 * 0.7)];
+      for (var i = 0; i <= 32; i++) {
+        var t = i / 32;
+        p.push(new THREE.Vector2(
+          (r1 + (r2 - r1) * t) * (1 + bulge * Math.sin(Math.PI * t)) + Math.sin(t * 44) * fold * NS,
+          t * L));
+      }
+      p.push(new THREE.Vector2(0.001, L + r2 * 0.7));
+      return aim(add(new THREE.LatheGeometry(p, 24), mat, a.x, a.y, a.z, parent), a, b);
+    }
+    function rod(a, b, r, mat, parent) {
+      var m = a.clone().add(b).multiplyScalar(0.5);
+      return aim(add(new THREE.CylinderGeometry(r, r, a.distanceTo(b), 14), mat, m.x, m.y, m.z, parent), a, b);
+    }
+    function ring(a, b, t, r, mat, parent, th) {
+      var p = a.clone().lerp(b, t);
+      var m = add(new THREE.TorusGeometry(r, th || 0.018 * NS, 8, 28), mat, p.x, p.y, p.z, parent);
+      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), b.clone().sub(a).normalize());
+      return m;
+    }
+    function ball(r, mat, x, y, z, sx, sy, sz, parent) {
+      var m = add(new THREE.SphereGeometry(r, 24, 18), mat, x, y, z, parent);
+      m.scale.set(sx || 1, sy || 1, sz || 1);
+      return m;
+    }
+    // original-unit point -> torso-local metres (torso pivot at y=1.95)
+    function TP(x, y, z) { return new THREE.Vector3(x * NS, (y - 1.95) * NS, z * NS); }
+
+    /* torso group (twist + breathing), pivot at belt height */
+    var torso = new THREE.Group();
+    torso.position.set(0, 1.95 * NS, 0);
+    body.add(torso);
+    var torsoMesh = add(new THREE.LatheGeometry(
+      [[0.001, 1.58], [0.29, 1.68], [0.27, 1.9], [0.29, 2.1], [0.39, 2.36],
+       [0.42, 2.54], [0.31, 2.7], [0.12, 2.8], [0.001, 2.82]]
+        .map(function (p) { return new THREE.Vector2(p[0] * NS, (p[1] - 1.95) * NS); }), 36),
+      cloth, 0, 0, 0, torso);
+    torsoMesh.scale.z = 0.68;
+    // crossed lapels, chest strap with kunai, red belt + knot + hanging tails
+    [-1, 1].forEach(function (s) {
+      rod(TP(0.17 * s, 2.73, 0.14), TP(-0.08 * s, 2.05, 0.21 + s * 0.006), 0.03 * NS, dark, torso);
+    });
+    [1.83, 1.9, 1.97].forEach(function (y) {
+      var b = add(new THREE.TorusGeometry(0.278 * NS, 0.038 * NS, 10, 44), red, 0, (y - 1.95) * NS, 0, torso);
+      b.rotation.x = Math.PI / 2; b.scale.y = 0.7;
+    });
+    ball(0.075 * NS, red, 0.1 * NS, (1.9 - 1.95) * NS, 0.21 * NS, 1.2, 1, 0.8, torso);
+    limb(TP(0.1, 1.88, 0.23), TP(0.18, 1.35, 0.27), 0.045 * NS, 0.055 * NS, red, torso, 0, 0.006);
+    limb(TP(0.08, 1.88, 0.23), TP(0.02, 1.45, 0.28), 0.04 * NS, 0.05 * NS, red, torso, 0, 0.006);
+    rod(TP(-0.32, 2.52, 0.27), TP(0.26, 2.02, 0.23), 0.028 * NS, leather, torso);
+    for (var ki = 0; ki < 3; ki++) {
+      var kunai = add(new THREE.ConeGeometry(0.026 * NS, 0.2 * NS, 4), steel,
+        (-0.2 + ki * 0.13) * NS, (2.42 - ki * 0.112 - 1.95) * NS, 0.31 * NS, torso);
+      kunai.rotation.z = 2.45;
+    }
+
+    /* katana builder (original): wrapped handle, gold guard, blade or sheath */
+    function katana(parent, base, dir, len, bare) {
+      var g = new THREE.Group();
+      g.position.copy(base);
+      g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+      parent.add(g);
+      add(new THREE.CylinderGeometry(0.032 * NS, 0.034 * NS, 0.42 * NS, 14), dark, 0, 0, 0, g);
+      for (var i = 0; i < 7; i++) {
+        var w = add(new THREE.TorusGeometry(0.035 * NS, 0.006 * NS, 6, 14), leather,
+          0, (-0.17 + i * 0.056) * NS, 0, g);
+        w.rotation.x = Math.PI / 2 + 0.35;
+      }
+      add(new THREE.CylinderGeometry(0.085 * NS, 0.085 * NS, 0.022 * NS, 28), gold, 0, 0.22 * NS, 0, g);
+      if (bare) {
+        var sh = new THREE.Shape();
+        sh.moveTo(-0.03 * NS, 0);
+        sh.quadraticCurveTo(-0.01 * NS, len * 0.55 * NS, 0.08 * NS, len * NS);
+        sh.quadraticCurveTo(0.06 * NS, len * 0.6 * NS, 0.035 * NS, 0);
+        add(new THREE.ExtrudeGeometry(sh, {
+          depth: 0.008 * NS, bevelThickness: 0.005 * NS, bevelSize: 0.006 * NS,
+          bevelSegments: 2, curveSegments: 24
+        }), steel, 0, 0.23 * NS, 0, g);
+      } else {
+        add(new THREE.CylinderGeometry(0.033 * NS, 0.045 * NS, len * NS, 14),
+          M(0x16090b, 0.25, 0.4, grain, 0.0005), 0, (0.23 + len / 2) * NS, 0, g);
+      }
+      return g;
+    }
+    // sheathed katana on the back, handle over the right shoulder
+    katana(torso, TP(0.46, 3.02, -0.33), new THREE.Vector3(-0.62, -0.78, 0), 1.55, false);
+
+    /* arms: shoulder -> upper arm -> elbow -> forearm (armor guard) -> hand */
+    function makeArm(s) {
+      // layered shoulder plates (original)
+      for (var i = 0; i < 3; i++) {
+        var pl = ball((0.19 - i * 0.015) * NS, armor,
+          (0.46 + i * 0.045) * s * NS, (2.62 - i * 0.085 - 1.95) * NS, 0, 1, 0.45, 1.1, torso);
+        pl.rotation.z = -0.45 * s;
+      }
+      var shoulder = new THREE.Group();
+      shoulder.position.copy(TP(0.43 * s, 2.57, 0));
+      torso.add(shoulder);
+      var elbowRel = new THREE.Vector3(0.23 * s * NS, -0.54 * NS, -0.02 * NS);
+      limb(new THREE.Vector3(0, 0, 0), elbowRel, 0.14 * NS, 0.095 * NS, cloth, shoulder);
+      var elbow = new THREE.Group();
+      elbow.position.copy(elbowRel);
+      shoulder.add(elbow);
+      var wristRel = new THREE.Vector3(0, -0.48 * NS, 0.08 * NS);
+      limb(new THREE.Vector3(0, 0, 0), wristRel, 0.1 * NS, 0.062 * NS, cloth, elbow);
+      limb(wristRel.clone().multiplyScalar(0.25), wristRel, 0.105 * NS, 0.072 * NS, armor, elbow, 0.08, 0);
+      [0.35, 0.6, 0.85].forEach(function (t) {
+        ring(new THREE.Vector3(0, 0, 0), wristRel, t, (0.103 - t * 0.028) * NS, leather, elbow, 0.012 * NS);
+      });
+      ball(0.078 * NS, leather, wristRel.x, wristRel.y - 0.07 * NS, wristRel.z + 0.02 * NS,
+        0.95, 1.15, 1, elbow);
+      shoulder.rotation.z = 0.05 * s;
+      return { shoulder: shoulder, elbow: elbow, baseZ: 0.05 * s, wristRel: wristRel };
+    }
+    var armL = makeArm(-1), armR = makeArm(1);
+    // drawn katana in the right hand (original pose: blade down-forward)
+    katana(armR.elbow,
+      new THREE.Vector3(armR.wristRel.x, armR.wristRel.y - 0.07 * NS, armR.wristRel.z + 0.02 * NS),
+      new THREE.Vector3(0.18, -0.62, 0.76), 1.35, true);
+
+    /* legs: hip -> thigh -> knee -> shin (armor guard) -> foot.
+       Stance narrowed vs the static pose so the walk cycle reads cleanly. */
+    function makeLeg(s) {
       var hip = new THREE.Group();
-      hip.position.set(0.115 * side, 0.94, 0);
+      hip.position.set(0.19 * s * NS, 1.75 * NS, 0);
       body.add(hip);
-      var thigh = capsule(0.088, 0.3, pantsMat, 0, -0.21, 0, hip);
-      thigh.scale.z = 0.88;
+      var kneeRel = new THREE.Vector3(0.11 * s * NS, -0.76 * NS, 0.1 * NS);
+      limb(new THREE.Vector3(0, 0, 0), kneeRel, 0.2 * NS, 0.125 * NS, cloth, hip);
       var knee = new THREE.Group();
-      knee.position.set(0, -0.44, 0);
+      knee.position.copy(kneeRel);
       hip.add(knee);
-      var shin = capsule(0.068, 0.3, pantsMat, 0, -0.2, 0, knee);
-      shin.scale.z = 0.86;
-      // cuff + shoe (white trainer, orange sole, toe cap)
-      mesh(new THREE.CylinderGeometry(0.075, 0.082, 0.09, 12), cuffMat, 0, -0.4, 0, knee);
-      var shoe = mesh(boxGeo(0.125, 0.085, 0.29), shoeMat, 0, -0.465, 0.045, knee);
-      var toe = mesh(new THREE.SphereGeometry(0.064, 12, 10), shoeMat, 0, -0.465, 0.185, knee);
-      toe.scale.set(0.98, 0.66, 1);
-      mesh(boxGeo(0.135, 0.035, 0.31), soleMat, 0, -0.505, 0.05, knee);
-      return { hip: hip, knee: knee };
+      var ankRel = new THREE.Vector3(0.07 * s * NS, -0.81 * NS, -0.1 * NS);
+      limb(new THREE.Vector3(0, 0, 0), ankRel, 0.125 * NS, 0.085 * NS, cloth, knee);
+      limb(ankRel.clone().multiplyScalar(0.3), ankRel, 0.125 * NS, 0.093 * NS, armor, knee, 0.1, 0);
+      [0.3, 0.55, 0.8].forEach(function (t) {
+        ring(new THREE.Vector3(0, 0, 0), ankRel, t, (0.125 - t * 0.033) * NS, leather, knee);
+      });
+      ball(0.11 * NS, armor, 0, 0, 0.07 * NS, 1, 1.2, 0.6, knee); // knee pad
+      ball(0.13 * NS, dark, ankRel.x + 0.02 * s * NS, ankRel.y - 0.09 * NS, ankRel.z + 0.1 * NS,
+        0.85, 0.65, 1.7, knee); // foot
+      hip.rotation.z = 0.03 * s;
+      return { hip: hip, knee: knee, baseZ: 0.03 * s };
     }
     var legL = makeLeg(-1), legR = makeLeg(1);
 
-    // hips / belt
-    var hips = capsule(0.185, 0.1, pantsMat, 0, 0.97, 0, body);
-    hips.scale.set(1.06, 0.82, 0.78);
-    mesh(new THREE.CylinderGeometry(0.205, 0.215, 0.07, 16), darkMat, 0, 1.045, 0, body).scale.z = 0.78;
-
-    // torso: tapered jacket with chest, zipper, pockets, hood
-    var torso = new THREE.Group();
-    torso.position.set(0, 1.02, 0);
-    body.add(torso);
-    var chest = mesh(new THREE.CylinderGeometry(0.215, 0.185, 0.52, 18), jacketMat, 0, 0.27, 0, torso);
-    chest.scale.set(1.14, 1, 0.74);
-    var shoulders = capsule(0.13, 0.3, jacketMat, 0, 0.5, 0, torso);
-    shoulders.rotation.z = Math.PI / 2;
-    shoulders.scale.set(1, 1, 0.78);
-    mesh(boxGeo(0.035, 0.5, 0.02), darkMat, 0, 0.27, 0.163, torso);            // zipper
-    mesh(boxGeo(0.05, 0.09, 0.025), cuffMat, 0, 0.47, 0.168, torso);           // zip pull tab
-    [-1, 1].forEach(function (side) {
-      var pocket = mesh(boxGeo(0.13, 0.11, 0.03), sleeveMat, 0.13 * side, 0.1, 0.145, torso);
-      pocket.rotation.y = -0.28 * side;
-      mesh(boxGeo(0.13, 0.028, 0.034), cuffMat, 0.13 * side, 0.16, 0.148, torso).rotation.y = -0.28 * side;
-    });
-    var hood = capsule(0.115, 0.12, sleeveMat, 0, 0.52, -0.17, torso);          // hood resting behind neck
-    hood.rotation.x = 0.5; hood.scale.set(1.25, 1, 0.8);
-    mesh(new THREE.TorusGeometry(0.115, 0.038, 10, 20), cuffMat, 0, 0.555, 0.01, torso).rotation.x = Math.PI / 2 - 0.25; // collar
-
-    // backpack with straps, front pocket, reflective stripe, bottle
-    var pack = new THREE.Group();
-    pack.position.set(0, 0.3, -0.235);
-    torso.add(pack);
-    var packBody = capsule(0.17, 0.26, packMat, 0, 0, 0, pack);
-    packBody.scale.set(1.08, 1, 0.62);
-    var packPocket = capsule(0.11, 0.13, packAccent, 0, -0.1, -0.1, pack);
-    packPocket.scale.set(1.05, 1, 0.5);
-    mesh(boxGeo(0.3, 0.045, 0.02), std(0xe8f4ff, 0.35, { emissive: 0x9fc8e8, emissiveIntensity: 0.35 }), 0, 0.13, -0.115, pack);
-    mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.2, 12), std(0x2fb7c9, 0.3), 0.21, -0.08, -0.02, pack); // bottle
-    mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.05, 10), darkMat, 0.21, 0.045, -0.02, pack);
-    [-1, 1].forEach(function (side) {
-      var strap = mesh(boxGeo(0.07, 0.42, 0.025), packMat, 0.145 * side, 0.28, 0.155, torso);
-      strap.rotation.x = -0.1;
-      mesh(boxGeo(0.075, 0.05, 0.03), packAccent, 0.145 * side, 0.14, 0.165, torso);
-    });
-
-    // arms: shoulder pivot -> upper arm -> elbow pivot -> forearm -> hand
-    function makeArm(side) {
-      var shoulder = new THREE.Group();
-      shoulder.position.set(0.285 * side, 0.48, 0);
-      torso.add(shoulder);
-      var pad = mesh(new THREE.SphereGeometry(0.098, 14, 12), jacketMat, 0.01 * side, 0.01, 0, shoulder);
-      pad.scale.set(1, 1.12, 1);
-      capsule(0.072, 0.2, sleeveMat, 0.015 * side, -0.16, 0, shoulder);
-      var elbow = new THREE.Group();
-      elbow.position.set(0.02 * side, -0.32, 0);
-      shoulder.add(elbow);
-      capsule(0.06, 0.18, sleeveMat, 0, -0.14, 0, elbow);
-      mesh(new THREE.CylinderGeometry(0.066, 0.07, 0.07, 12), cuffMat, 0, -0.27, 0, elbow);
-      var hand = mesh(new THREE.SphereGeometry(0.062, 12, 10), skinMat, 0, -0.36, 0.01, elbow);
-      hand.scale.set(0.85, 1.18, 0.95);
-      shoulder.rotation.z = 0.1 * side; // arms hang slightly away from body
-      return { shoulder: shoulder, elbow: elbow, baseZ: 0.1 * side };
-    }
-    var armL = makeArm(-1), armR = makeArm(1);
-
-    // neck + head: face, ears, hair, cap
-    mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.12, 12), skinMat, 0, 0.6, 0.01, torso);
+    /* head: hood, face mask, eyes/brows, red headband + armor plate */
+    limb(TP(0, 2.72, 0), TP(0, 2.95, 0.01), 0.12 * NS, 0.11 * NS, dark, torso, 0);
     var headG = new THREE.Group();
-    headG.position.set(0, 0.66, 0.01);
+    headG.position.copy(TP(0, 3.02, 0.02));
+    headG.scale.set(0.93, 1.08, 0.95);
     torso.add(headG);
-    var head = mesh(new THREE.SphereGeometry(0.148, 20, 16), skinMat, 0, 0.1, 0, headG);
-    head.scale.set(0.94, 1.1, 0.98);
-    var jaw = mesh(new THREE.SphereGeometry(0.105, 16, 12), skinMat, 0, 0.005, 0.035, headG);
-    jaw.scale.set(0.92, 0.82, 0.9);
-    [-1, 1].forEach(function (side) {
-      var ear = mesh(new THREE.SphereGeometry(0.038, 10, 8), skinMat, 0.14 * side, 0.09, 0, headG);
-      ear.scale.set(0.45, 0.85, 0.65);
-      var eye = mesh(new THREE.SphereGeometry(0.016, 10, 8), darkMat, 0.052 * side, 0.125, 0.138, headG);
-      eye.castShadow = false;
-      var brow = mesh(boxGeo(0.045, 0.011, 0.012), hairMat, 0.054 * side, 0.165, 0.14, headG);
-      brow.rotation.z = -0.12 * side; brow.castShadow = false;
+    ball(0.262 * NS, skin, 0, 0, 0, 1, 1, 1, headG);
+    function cap(r, p0, pl, t0, tl, mat) {
+      return add(new THREE.SphereGeometry(r * NS, 40, 20, p0, pl, t0, tl), mat, 0, 0, 0, headG);
+    }
+    cap(0.3, 0, Math.PI * 2, 0, 1.2, cloth);
+    cap(0.299, Math.PI / 2 + 0.85, Math.PI * 2 - 1.7, 1.19, 0.62, cloth);
+    cap(0.296, 0, Math.PI * 2, 1.73, 1.2, dark);
+    [-1, 1].forEach(function (s) {
+      ball(0.042 * NS, M(0xd8d4cc, 0.2, 0), 0.088 * s * NS, 0.005 * NS, 0.232 * NS, 1.25, 0.62, 1, headG);
+      ball(0.021 * NS, M(0x3b2416, 0.1, 0), 0.086 * s * NS, 0.004 * NS, 0.268 * NS, 1, 1, 0.5, headG);
+      ball(0.009 * NS, M(0x050505, 0.05, 0), 0.086 * s * NS, 0.004 * NS, 0.278 * NS, 1, 1, 0.4, headG);
+      var brow = ball(0.05 * NS, M(0x1a100b, 0.9, 0), 0.092 * s * NS, 0.052 * NS, 0.253 * NS, 1.5, 0.25, 0.5, headG);
+      brow.rotation.z = 0.22 * s;
+      var lid = ball(0.048 * NS, skin, 0.09 * s * NS, 0.036 * NS, 0.238 * NS, 1.35, 0.36, 0.9, headG);
+      lid.rotation.z = 0.12 * s;
     });
-    var nose = mesh(new THREE.SphereGeometry(0.026, 10, 8), skinMat, 0, 0.085, 0.15, headG);
-    nose.scale.set(0.8, 1.05, 0.9);
-    var mouth = mesh(boxGeo(0.052, 0.012, 0.012), std(0x8a4a3c, 0.7), 0, 0.022, 0.132, headG);
-    mouth.castShadow = false;
-    // hair: swept cap of hair under a backwards cap
-    var hair = mesh(new THREE.SphereGeometry(0.154, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat, 0, 0.115, -0.012, headG);
-    hair.scale.set(0.97, 1.08, 1);
-    var fringe = capsule(0.034, 0.09, hairMat, 0.035, 0.232, 0.105, headG);
-    fringe.rotation.z = Math.PI / 2 - 0.25; fringe.rotation.y = 0.2; fringe.scale.z = 0.7;
-    var capTop = mesh(new THREE.SphereGeometry(0.158, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.42),
-      std(0xff7a18, 0.82), 0, 0.135, -0.008, headG);
-    capTop.scale.set(0.98, 0.92, 1.02);
-    var brim = mesh(new THREE.CylinderGeometry(0.13, 0.145, 0.018, 18, 1, false, -0.4, 1.9),
-      std(0xe8640f, 0.82), 0, 0.185, -0.17, headG); // backwards brim
-    brim.rotation.y = Math.PI + 0.95; brim.scale.set(1, 1, 1.35);
-    mesh(new THREE.SphereGeometry(0.028, 10, 8), darkMat, 0, 0.278, -0.008, headG); // cap button
+    ball(0.04 * NS, dark, 0, -0.08 * NS, 0.27 * NS, 0.8, 1.2, 1, headG);
+    cap(0.308, 0, Math.PI * 2, 0.92, 0.25, red); // headband
+    add(new THREE.BoxGeometry(0.2 * NS, 0.075 * NS, 0.025 * NS), armor,
+      0, 0.147 * NS, 0.268 * NS, headG).rotation.x = -0.5;
 
-    root.traverse(function (o) { if (o.isMesh) o.receiveShadow = false; });
+    /* red scarf: neck wrap + two flowing tails (segmented cloth) */
+    var wrap = add(new THREE.TorusGeometry(0.17 * NS, 0.075 * NS, 12, 40), red,
+      0, (2.79 - 1.95) * NS, 0.01 * NS, torso);
+    wrap.rotation.x = Math.PI / 2 + 0.12;
+    var scarfTails = [0, 1].map(function (i) {
+      var g = new THREE.PlaneGeometry(1, 1, 40, 4);
+      var m = add(g, red, 0, 0, 0, torso);
+      m.frustumCulled = false;
+      return { g: g, i: i, base: g.attributes.position.array.slice() };
+    });
+    function updateScarf(t, speed, air) {
+      var flow = clamp(speed / 9, 0, 1) + air * 0.35;
+      scarfTails.forEach(function (tail) {
+        var p = tail.g.attributes.position, i = tail.i, base = tail.base;
+        for (var k = 0; k < p.count; k++) {
+          var u = base[k * 3] + 0.5, v = base[k * 3 + 1];
+          p.setXYZ(k,
+            (-0.08 - u * (1.25 - i * 0.3)) * NS - flow * u * 0.06,
+            (2.78 - i * 0.08 - 1.95 - u * 0.28 + v * (0.2 - u * 0.08)) * NS
+              + Math.sin(u * 9 - t * (3 + flow * 5) + i * 2) * (0.09 + flow * 0.1) * u * NS
+              + flow * u * 0.14,
+            (-0.16 - u * 0.5 - i * 0.06) * NS
+              + Math.cos(u * 7 - t * (2.4 + flow * 4) + i) * (0.14 + flow * 0.12) * u * NS
+              - flow * u * 0.38);
+        }
+        p.needsUpdate = true;
+        tail.g.computeVertexNormals();
+      });
+    }
+    updateScarf(0, 0, 0);
+
+    // moonlit rim + warm fill so the dark cloth reads against dark asphalt
+    var rim = new THREE.PointLight(0x8fb6ff, 7, 8, 2);
+    rim.position.set(0.6, 2.4, -1.6);
+    root.add(rim);
+    var fill = new THREE.PointLight(0xffc9a0, 3.2, 6, 2);
+    fill.position.set(-0.8, 1.6, 1.8);
+    root.add(fill);
     scene.add(root);
 
     // soft contact shadow (also carries the look on lowQ where sun shadows are off)
@@ -2986,9 +3088,9 @@ function startCityExplorer() {
     scene.add(blob);
 
     return {
-      root: root, body: body, torso: torso, headG: headG, blob: blob,
-      armL: armL, armR: armR, legL: legL, legR: legR,
-      phase: 0, moveAmt: 0, airAmt: 0, faceYaw: Math.PI
+      root: root, body: body, torso: torso, torsoMesh: torsoMesh, headG: headG, blob: blob,
+      armL: armL, armR: armR, legL: legL, legR: legR, updateScarf: updateScarf,
+      phase: 0, moveAmt: 0, airAmt: 0, sprintAmt: 0, faceYaw: Math.PI
     };
   })();
   var camMode = 'third'; // 'third' | 'first'
@@ -3000,11 +3102,11 @@ function startCityExplorer() {
     if (ch) ch.style.display = camMode === 'first' ? '' : 'none';
     var btn = document.getElementById('camBtn');
     if (btn) {
-      btn.textContent = camMode === 'third' ? '🧍' : '👁';
+      btn.textContent = camMode === 'third' ? '🥷' : '👁';
       btn.classList.toggle('active', camMode === 'third');
     }
     if (!silent && typeof toast === 'function') {
-      toast(camMode === 'third' ? '🧍 Third person' : '👁 First person', 1300);
+      toast(camMode === 'third' ? '🥷 Third person' : '👁 First person', 1300);
     }
   }
   function toggleCamMode() { setCamMode(camMode === 'third' ? 'first' : 'third'); }
@@ -3027,37 +3129,43 @@ function startCityExplorer() {
     hero.blob.material.opacity = 0.44 * blobS;
     if (camMode !== 'third') return;
 
+    hero.sprintAmt = lerp(hero.sprintAmt, sprinting ? clamp((speed - 6) / 3.2, 0, 1) : 0,
+      1 - Math.exp(-dt * 6));
     var moveTarget = player.grounded ? clamp(speed / 5.1, 0, 1.45) : 0;
     hero.moveAmt = lerp(hero.moveAmt, moveTarget, 1 - Math.exp(-dt * 9));
     hero.airAmt = lerp(hero.airAmt, player.grounded ? 0 : 1, 1 - Math.exp(-dt * 10));
     if (player.grounded && speed > 0.4) hero.phase += dt * (2.4 + speed * 1.28);
     var ph = hero.phase, amt = hero.moveAmt, air = hero.airAmt;
     var swing = Math.sin(ph), swing2 = Math.sin(ph + Math.PI);
-    var legAmp = 0.72 * Math.min(amt, 1.25);
+    var legAmp = (0.72 + hero.sprintAmt * 0.3) * Math.min(amt, 1.25);
     // legs + knees (knee bends most while that leg swings forward)
     hero.legL.hip.rotation.x = swing * legAmp - air * 0.85;
     hero.legR.hip.rotation.x = swing2 * legAmp + air * 0.55;
     hero.legL.knee.rotation.x = (0.14 + Math.max(0, -Math.cos(ph)) * 0.95) * amt + air * 1.15;
     hero.legR.knee.rotation.x = (0.14 + Math.max(0, Math.cos(ph)) * 0.95) * amt + air * 0.35;
-    // arms counter-swing, elbows bent more when sprinting; thrown up in the air
-    var armAmp = 0.62 * Math.min(amt, 1.3);
-    hero.armL.shoulder.rotation.x = swing2 * armAmp - air * 2.35;
-    hero.armR.shoulder.rotation.x = swing * armAmp - air * 2.05;
+    // arms counter-swing walking; ninja-run arms swept back sprinting; up in air
+    var armAmp = 0.62 * Math.min(amt, 1.3) * (1 - hero.sprintAmt * 0.78);
+    var armsBack = hero.sprintAmt * 0.92 * Math.min(amt, 1);
+    hero.armL.shoulder.rotation.x = swing2 * armAmp + armsBack - air * 2.35;
+    hero.armR.shoulder.rotation.x = swing * armAmp + armsBack * 0.82 - air * 2.05;
     hero.armL.shoulder.rotation.z = hero.armL.baseZ - air * 0.55 - amt * 0.06;
     hero.armR.shoulder.rotation.z = hero.armR.baseZ + air * 0.55 + amt * 0.06;
-    var elbowBase = -0.28 - amt * 0.55;
+    var elbowBase = -0.34 - amt * 0.4 + hero.sprintAmt * 0.3;
     hero.armL.elbow.rotation.x = elbowBase + Math.max(0, swing) * 0.35 * amt - air * 0.3;
     hero.armR.elbow.rotation.x = elbowBase + Math.max(0, swing2) * 0.35 * amt - air * 0.3;
     // body: bob, forward lean, idle breathing, landing squash
     var bob = Math.abs(Math.cos(ph)) * 0.055 * amt;
     var breathe = Math.sin(t * 1.9) * 0.012 * (1 - Math.min(amt, 1));
     hero.body.position.y = bob + breathe - air * 0.03;
-    hero.body.rotation.x = amt * (sprinting ? 0.21 : 0.09) + air * 0.08;
+    hero.body.rotation.x = amt * (0.09 + hero.sprintAmt * 0.27) + air * 0.1;
     hero.body.rotation.z = Math.sin(ph) * 0.045 * amt;
     hero.body.rotation.y = Math.sin(ph) * 0.09 * amt;
     hero.torso.rotation.y = -Math.sin(ph) * 0.07 * amt;
     hero.headG.rotation.x = -amt * 0.07 + Math.sin(t * 0.7) * 0.03 * (1 - Math.min(amt, 1)) - air * 0.12;
     hero.headG.rotation.y = Math.sin(t * 0.45) * 0.14 * (1 - Math.min(amt, 1));
+    hero.headG.rotation.x -= hero.sprintAmt * 0.16 * Math.min(amt, 1); // eyes up in the run
+    hero.torsoMesh.scale.x = 1 + Math.sin(t * 1.8) * 0.01 * (1 - Math.min(amt, 1)); // breathing
+    hero.updateScarf(t, speed, air);
     if (player.landSquash > 0.003) {
       var sq = player.landSquash;
       hero.body.scale.set(1 + sq * 0.07, 1 - sq * 0.13, 1 + sq * 0.07);
@@ -3757,7 +3865,7 @@ function startCityExplorer() {
     player.x = SPAWN.x; player.z = SPAWN.z; player.y = groundHeightAt(SPAWN.x, SPAWN.z);
     player.vy = 0; player.vx = 0; player.vz = 0;
     player.yaw = SPAWN.yaw; player.pitch = -0.08; player.bobAmt = 0; player.landSquash = 0;
-    hero.faceYaw = Math.PI; hero.phase = 0; hero.moveAmt = 0; hero.airAmt = 0;
+    hero.faceYaw = Math.PI; hero.phase = 0; hero.moveAmt = 0; hero.airAmt = 0; hero.sprintAmt = 0;
     camSnap = true;
     resetMarkers();
     buildChecklist();

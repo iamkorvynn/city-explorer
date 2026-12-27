@@ -16,7 +16,7 @@ No police. No chase. Just you and the city.
 
 - Three.js, everything procedural: canvas-generated facades (10 styles), asphalt, storefronts, neon signs, alpha-cut trees, extruded car bodies, PMREM environment reflections, soft shadows, fog, ACES tone mapping.
 - "14 Words 3D" pass: instancing, procedural noise, Sobel normal maps (facades/ground/slabs), roughness maps (wet asphalt, glass vs wall), instanced contact AO + building-base AO skirts, leaf subsurface scattering, fountain flow mapping + caustics, Fresnel sky sheen on glass/puddles/water, volumetric sun shafts + mist at sunset, gentle bloom, ACES grade. True planar reflection is skipped (would re-render the whole city); water/puddles use Fresnel sky reflection instead. Heavy effects are quality-gated off on weak/software GPUs.
-- Visible explorer character (code-built, animated walk/sprint/jump, backpack and backwards cap) with a third-person orbit camera that pulls in around buildings; V or the 🧍 HUD button switches to first person.
+- Moonlit ninja player character (lathe-geometry limbs with cloth folds, weave/grain bump textures, red scarf/belt/headband, armor guards, drawn + sheathed katana; animated idle/walk/ninja-run sprint/jump, flowing scarf) with a third-person orbit camera that pulls in around buildings; V or the 🥷 HUD button switches to first person.
 - Living city: civilian traffic that brakes for you, pedestrians, cycling traffic lights, an elevated train loop, fountain spray, blinking spire beacons.
 - Synthesized WebAudio: city hum, footsteps, birdsong, camera shutter, discovery chimes, horns. No audio files.
 - Quality scaling for weak/software GPUs; bloom is desktop-only with a black-frame auto-fallback. Overrides: `?quality=low`, `?quality=high`, `?bloom=1`, `?bloom=0`.
