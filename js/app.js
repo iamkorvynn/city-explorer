@@ -102,7 +102,7 @@ function startCityExplorer() {
   sun.shadow.camera.left = -115; sun.shadow.camera.right = 115;
   sun.shadow.camera.top = 115; sun.shadow.camera.bottom = -115;
   sun.shadow.camera.near = 10; sun.shadow.camera.far = 420;
-  sun.shadow.bias = -0.00025; sun.shadow.normalBias = 0.35; sun.shadow.radius = 3;
+  sun.shadow.bias = -0.0002; sun.shadow.normalBias = 0.22; sun.shadow.radius = 4;
   scene.add(sun); scene.add(sun.target);
   var hemi = new THREE.HemisphereLight(0x8fa8d8, 0x3a3040, 0.55);
   scene.add(hemi);
@@ -125,6 +125,150 @@ function startCityExplorer() {
     grad.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
   });
+
+  /* ---------------- 14 Words FX helpers ----------------
+     Shared uniforms + shader injections for the guide techniques that were
+     missing/weak: true normal maps (Sobel from height), roughness maps,
+     Fresnel on glass/wet surfaces, leaf subsurface scattering, contact AO,
+     volumetric sun shafts + mist, fountain flow/caustics. Heavy pieces are
+     quality-gated; everything degrades to the previous look on lowQ. */
+  var fxU = {
+    uTime: { value: 0 },
+    uSunDirW: { value: new THREE.Vector3(-0.82, 0.14, -0.34).normalize() },
+    uSunColW: { value: new THREE.Color(0xffbe78) },
+    uSkyColW: { value: new THREE.Color(0xffa95e) },
+    uNight: { value: 0.55 },
+    uBeam: { value: 0 }
+  };
+  // Sobel height -> tangent-space normal map (tileable wrap sampling)
+  function heightToNormalTex(srcCanvas, strength) {
+    var W = srcCanvas.width, H = srcCanvas.height;
+    var sg = srcCanvas.getContext('2d');
+    var src = sg.getImageData(0, 0, W, H).data;
+    var out = document.createElement('canvas'); out.width = W; out.height = H;
+    var og = out.getContext('2d');
+    var img = og.createImageData(W, H), dst = img.data;
+    function hgt(x, y) {
+      x = (x + W) % W; y = (y + H) % H;
+      return src[(y * W + x) * 4] / 255;
+    }
+    for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
+      var dx = (hgt(x - 1, y - 1) + 2 * hgt(x - 1, y) + hgt(x - 1, y + 1))
+             - (hgt(x + 1, y - 1) + 2 * hgt(x + 1, y) + hgt(x + 1, y + 1));
+      var dy = (hgt(x - 1, y + 1) + 2 * hgt(x, y + 1) + hgt(x + 1, y + 1))
+             - (hgt(x - 1, y - 1) + 2 * hgt(x, y - 1) + hgt(x + 1, y - 1));
+      var nx = dx * strength, ny = dy * strength, nz = 1;
+      var il = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+      var o = (y * W + x) * 4;
+      dst[o] = (nx * il * 0.5 + 0.5) * 255;
+      dst[o + 1] = (ny * il * 0.5 + 0.5) * 255;
+      dst[o + 2] = (nz * il * 0.5 + 0.5) * 255;
+      dst[o + 3] = 255;
+    }
+    og.putImageData(img, 0, 0);
+    var t = new THREE.CanvasTexture(out);
+    t.colorSpace = THREE.NoColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = lowQ ? 4 : 8;
+    return t;
+  }
+  // tileable value-noise height canvas (procedural noise, word 2)
+  function noiseHeightCanvas(size, cells) {
+    var grids = [];
+    for (var gi = 0; gi < 4; gi++) {
+      var gg = [];
+      for (var i = 0; i < (cells << gi) * (cells << gi); i++) gg.push(rand());
+      grids.push(gg);
+    }
+    var grid = grids[0];
+    var c = document.createElement('canvas'); c.width = c.height = size;
+    var g = c.getContext('2d');
+    var img = g.createImageData(size, size);
+    var latCells = cells;
+    function lat(ix, iy) { return grid[((iy % latCells + latCells) % latCells) * latCells + ((ix % latCells + latCells) % latCells)]; }
+    for (var y = 0; y < size; y++) for (var x = 0; x < size; x++) {
+      var v = 0, amp = 0.55, fr = cells / size;
+      for (var oct = 0; oct < 4; oct++) {
+        grid = grids[oct]; latCells = cells << oct;
+        var gx = x * fr, gy = y * fr;
+        var ix = Math.floor(gx), iy = Math.floor(gy);
+        var fx2 = gx - ix, fy2 = gy - iy;
+        var sx = fx2 * fx2 * (3 - 2 * fx2), sy = fy2 * fy2 * (3 - 2 * fy2);
+        var top = lat(ix, iy) + (lat(ix + 1, iy) - lat(ix, iy)) * sx;
+        var bot = lat(ix, iy + 1) + (lat(ix + 1, iy + 1) - lat(ix, iy + 1)) * sx;
+        v += (top + (bot - top) * sy) * amp;
+        amp *= 0.5; fr *= 2;
+      }
+      var o = (y * size + x) * 4;
+      var b = Math.max(0, Math.min(255, v * 255));
+      img.data[o] = img.data[o + 1] = img.data[o + 2] = b; img.data[o + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    return c;
+  }
+  var detailNormalTex = lowQ ? null : heightToNormalTex(noiseHeightCanvas(256, 8), 1.6);
+  if (detailNormalTex) detailNormalTex.repeat.set(60, 60);
+  var detailRoughTex = null;
+  if (!lowQ) {
+    detailRoughTex = new THREE.CanvasTexture(noiseHeightCanvas(256, 6));
+    detailRoughTex.colorSpace = THREE.NoColorSpace;
+    detailRoughTex.wrapS = detailRoughTex.wrapT = THREE.RepeatWrapping;
+    detailRoughTex.repeat.set(60, 60);
+  }
+  // Fresnel (word 11): grazing-angle sky reflection added as emissive.
+  // Works on standard/physical materials incl. instanced meshes.
+  function addFresnel(mat, strength, power) {
+    if (lowQ) return mat;
+    mat.onBeforeCompile = function (sh) {
+      sh.uniforms.uSkyColW = fxU.uSkyColW;
+      sh.uniforms.uFresnelK = { value: strength };
+      sh.vertexShader = 'varying vec3 vFxWPos; varying vec3 vFxWNormal;\n' + sh.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n' +
+        '#ifdef USE_INSTANCING\n' +
+        ' vFxWPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n' +
+        ' vFxWNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);\n' +
+        '#else\n' +
+        ' vFxWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n' +
+        ' vFxWNormal = normalize(mat3(modelMatrix) * objectNormal);\n' +
+        '#endif');
+      sh.fragmentShader = ('varying vec3 vFxWPos; varying vec3 vFxWNormal;' +
+        'uniform vec3 uSkyColW; uniform float uFresnelK;\n') + sh.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\n' +
+        ' vec3 fxV = normalize(cameraPosition - vFxWPos);\n' +
+        ' float fxF = pow(1.0 - clamp(dot(fxV, normalize(vFxWNormal)), 0.0, 1.0), ' + power.toFixed(1) + ');\n' +
+        ' totalEmissiveRadiance += uSkyColW * fxF * uFresnelK;');
+    };
+    mat.customProgramCacheKey = function () { return 'fresnel' + strength + '_' + power; };
+    return mat;
+  }
+  // Subsurface scattering (word 7): leaves glow toward the sun.
+  function addLeafSSS(mat) {
+    if (lowQ) return mat;
+    mat.onBeforeCompile = function (sh) {
+      sh.uniforms.uSunDirW = fxU.uSunDirW;
+      sh.uniforms.uSunColW = fxU.uSunColW;
+      sh.uniforms.uBeam = fxU.uBeam;
+      sh.vertexShader = 'varying vec3 vFxWPos;\n' + sh.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n' +
+        '#ifdef USE_INSTANCING\n' +
+        ' vFxWPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n' +
+        '#else\n' +
+        ' vFxWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n' +
+        '#endif');
+      sh.fragmentShader = ('varying vec3 vFxWPos; uniform vec3 uSunDirW;' +
+        'uniform vec3 uSunColW; uniform float uBeam;\n') + sh.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\n' +
+        ' vec3 fxV2 = normalize(vFxWPos - cameraPosition);\n' +
+        ' float fxSSS = pow(clamp(dot(fxV2, normalize(uSunDirW)), 0.0, 1.0), 3.0);\n' +
+        ' totalEmissiveRadiance += uSunColW * vec3(0.45, 0.7, 0.28) * fxSSS * (0.015 + uBeam * 0.11);');
+    };
+    mat.customProgramCacheKey = function () { return 'leafSSS'; };
+    return mat;
+  }
 
   /* Image-based lighting: a painted gradient sky (blue zenith, warm horizon,
      dark city floor, bright sun blob) PMREM-filtered so car paint, glass and
@@ -402,19 +546,51 @@ function startCityExplorer() {
     });
   });
   groundTex.anisotropy = renderer.capabilities.getMaxAnisotropy ? Math.min(16, renderer.capabilities.getMaxAnisotropy()) : 8;
+  // Roughness map (word 4): dry asphalt/sidewalk matte, damp patches and
+  // tyre-polished lanes glossy so they catch sky/neon at grazing angles.
+  var groundRoughTex = lowQ ? null : canvasTex(1024, 1024, function (g, S) {
+    var m = S / WORLD;
+    function X(v) { return w2c(v, S); }
+    g.fillStyle = '#e2e2e2'; g.fillRect(0, 0, S, S);            // dry: ~0.89
+    ROADS.forEach(function (c) {
+      g.fillStyle = '#c4c4c4';                                    // asphalt: ~0.77
+      g.fillRect(X(c - ROAD_W / 2), 0, ROAD_W * m, S);
+      g.fillRect(0, X(c - ROAD_W / 2), S, ROAD_W * m);
+      [-3.4, -1.7, 1.7, 3.4].forEach(function (off) {            // polished wheel tracks
+        g.fillStyle = 'rgba(120,120,120,0.55)';
+        g.fillRect(X(c + off - 0.42), 0, 0.84 * m, S);
+        g.fillRect(0, X(c + off - 0.42), S, 0.84 * m);
+      });
+    });
+    for (var i = 0; i < 420; i++) {                               // damp/wet patches
+      var rx = (rand() - 0.5) * WORLD, rz = (rand() - 0.5) * WORLD;
+      if (!onRoad(rx, rz)) continue;
+      var rr = (0.8 + rand() * 3.2) * m;
+      var rg = g.createRadialGradient(X(rx), X(rz), 1, X(rx), X(rz), rr);
+      rg.addColorStop(0, 'rgba(38,38,38,' + (0.5 + rand() * 0.45) + ')');   // wet: ~0.15-0.3
+      rg.addColorStop(1, 'rgba(38,38,38,0)');
+      g.fillStyle = rg;
+      g.beginPath(); g.ellipse(X(rx), X(rz), rr, rr * (0.5 + rand() * 0.6), rand() * 3, 0, Math.PI * 2); g.fill();
+    }
+  });
+  if (groundRoughTex) groundRoughTex.colorSpace = THREE.NoColorSpace;
   var ground = new THREE.Mesh(
     new THREE.PlaneGeometry(WORLD, WORLD),
-    new THREE.MeshStandardMaterial({ map: groundTex, bumpMap: lowQ ? null : groundTex, bumpScale: 0.35, roughness: 0.93, metalness: 0.03, envMapIntensity: 0.35 })
+    new THREE.MeshStandardMaterial({
+      map: groundTex, roughnessMap: groundRoughTex,
+      normalMap: detailNormalTex, normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 1, metalness: 0.03, envMapIntensity: 0.5
+    })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   scene.add(ground);
   // reflective puddle patches on the asphalt (env-mapped, near-mirror)
   (function puddles() {
-    puddleMat = new THREE.MeshStandardMaterial({
+    puddleMat = addFresnel(new THREE.MeshStandardMaterial({
       color: 0x44546c, roughness: 0.08, metalness: 0.6, transparent: true, opacity: 0.35,
       envMapIntensity: 1.9, depthWrite: false
-    });
+    }), 0.55, 2.6);
     var n = lowQ ? 26 : 52;
     var inst = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 20), puddleMat, n);
     var dummy = new THREE.Object3D();
@@ -475,6 +651,14 @@ function startCityExplorer() {
     }
     function drawWindow(g, x, y, mode) { // mode: 'map' | 'emissive' | 'bump'
       var w = win[y * cols + x], R = winRect(x, y);
+      if (mode === 'rough') { // glass smooth, frames mid, wall handled by fill
+        g.fillStyle = style.glass ? '#2e2e2e' : '#454545';
+        g.fillRect(R.x, R.y, R.w, R.h);
+        g.fillStyle = '#8a8a8a';
+        g.fillRect(R.x + R.w / 2 - 1.5, R.y, 3, R.h);
+        g.fillRect(R.x, R.y + R.h * 0.34, R.w, 3);
+        return;
+      }
       if (mode === 'bump') {
         g.fillStyle = '#4a4a4a'; g.fillRect(R.x, R.y, R.w, R.h);
         g.strokeStyle = '#b4b4b4'; g.lineWidth = 3; g.strokeRect(R.x, R.y, R.w, R.h);
@@ -646,11 +830,26 @@ function startCityExplorer() {
       for (var y = 0; y < rows; y++) for (var x = 0; x < cols; x++) drawWindow(g, x, y, 'bump');
     });
     bumpMap.colorSpace = THREE.NoColorSpace;
-    [map, emissiveMap, bumpMap].forEach(function (t) {
+    // Word 3: true normal map Sobel-derived from the height/bump canvas,
+    // so recessed windows, piers and slab lines catch raking sunset light.
+    var normalMap = lowQ ? null : heightToNormalTex(bumpMap.image, 2.0);
+    // Word 4: roughness map — glass ~0.2, frames ~0.55, wall ~0.88.
+    var roughMap = lowQ ? null : canvasTex(W, H, function (g) {
+      g.fillStyle = style.glass ? '#4d4d4d' : '#e0e0e0'; g.fillRect(0, 0, W, H);
+      for (var i = 0; i < 2600; i++) { // grime roughness variation
+        var v = 150 + rand() * 105 | 0;
+        g.fillStyle = 'rgba(' + v + ',' + v + ',' + v + ',0.25)';
+        g.fillRect(rand() * W, rand() * H, 3 + rand() * 9, 3 + rand() * 9);
+      }
+      for (var y = 0; y < rows; y++) for (var x = 0; x < cols; x++) drawWindow(g, x, y, 'rough');
+    });
+    if (roughMap) roughMap.colorSpace = THREE.NoColorSpace;
+    [map, emissiveMap, bumpMap, normalMap, roughMap].forEach(function (t) {
+      if (!t) return;
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
       t.anisotropy = lowQ ? 4 : 8;
     });
-    return { map: map, emissiveMap: emissiveMap, bumpMap: bumpMap, cols: cols, rows: rows, style: style };
+    return { map: map, emissiveMap: emissiveMap, bumpMap: bumpMap, normalMap: normalMap, roughMap: roughMap, cols: cols, rows: rows, style: style };
   }
   var facadeStyles = [
     { wall: '#a08b74', trim: '#cbb99e', kind: 'stone',    lit: 0.34 },
@@ -689,11 +888,14 @@ function startCityExplorer() {
     var st = facade.style;
     var mat = new THREE.MeshStandardMaterial({
       map: facade.map, emissiveMap: facade.emissiveMap,
-      bumpMap: lowQ ? null : facade.bumpMap, bumpScale: 0.6,
+      normalMap: facade.normalMap,
+      normalScale: new THREE.Vector2(st.glass ? 0.55 : 0.9, st.glass ? 0.55 : 0.9),
+      roughnessMap: facade.roughMap,
       emissive: 0xffffff, emissiveIntensity: 0.2,
-      roughness: st.glass ? 0.32 : 0.86, metalness: st.glass ? 0.25 : 0.04,
-      envMapIntensity: st.glass ? 1.15 : 0.45
+      roughness: lowQ ? (st.glass ? 0.32 : 0.86) : 1, metalness: st.glass ? 0.25 : 0.04,
+      envMapIntensity: st.glass ? 1.3 : 0.5
     });
+    if (st.glass) addFresnel(mat, 0.34, 3.0); // word 11: curtain-wall sky sheen
     mat.userData.emissiveScale = 1;
     facadeMats.push(mat);
     return mat;
@@ -791,10 +993,10 @@ function startCityExplorer() {
     return { map: map, emissiveMap: em };
   });
   var shopSharedMats = shopfronts.map(function (shop) {
-    var mat = new THREE.MeshStandardMaterial({
+    var mat = addFresnel(new THREE.MeshStandardMaterial({
       map: shop.map, emissiveMap: shop.emissiveMap,
-      emissive: 0xffffff, emissiveIntensity: 0.25, roughness: 0.5, metalness: 0.1, envMapIntensity: 0.7
-    });
+      emissive: 0xffffff, emissiveIntensity: 0.25, roughness: 0.42, metalness: 0.1, envMapIntensity: 0.85
+    }), 0.3, 3.0);
     mat.userData.emissiveScale = 1.3;
     facadeMats.push(mat);
     return mat;
@@ -830,6 +1032,15 @@ function startCityExplorer() {
     return boxGeoCache[k];
   }
   var beacons = [];
+  var aoSkirtMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.FrontSide,
+    vertexShader: 'varying vec3 vL; void main(){ vL = position;' +
+      ' gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: 'varying vec3 vL; void main(){' +
+      ' float t = clamp((vL.y + 1.3) / 2.6, 0.0, 1.0);' +
+      ' float a = pow(1.0 - t, 2.1) * 0.42;' +
+      ' gl_FragColor = vec4(vec3(0.012, 0.014, 0.03), a); }'
+  });
   function addBuilding(cx, cz, w, d, h, facadeIdx) {
     var fIdx = facadeIdx != null ? facadeIdx : (rand() * facades.length) | 0;
     var facade = facades[fIdx];
@@ -859,6 +1070,13 @@ function startCityExplorer() {
         awn.castShadow = !lowQ;
         scene.add(awn);
       }
+    }
+    // Word 5: AO skirt — soft darkness climbing the first metres of wall
+    if (!lowQ) {
+      var skirt = new THREE.Mesh(boxGeo(w + 0.72, 2.6, d + 0.72), aoSkirtMat);
+      skirt.position.set(cx, 1.3, cz);
+      skirt.renderOrder = 2;
+      scene.add(skirt);
     }
     // cornice + inset roof slab
     var cornice = new THREE.Mesh(boxGeo(w + 0.5, 0.42, d + 0.5), corniceMat);
@@ -1145,8 +1363,16 @@ function startCityExplorer() {
     var tex = slabTopTexture(kind);
     if (kind === 'paving') { tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(5, 5); }
     tex.anisotropy = lowQ ? 4 : 8;
+    var slabNormal = null;
+    if (detailNormalTex) {
+      slabNormal = detailNormalTex.clone();
+      slabNormal.repeat.set(9, 9);
+      slabNormal.needsUpdate = true;
+    }
     slabMats[kind] = new THREE.MeshStandardMaterial({
-      map: tex, bumpMap: lowQ ? null : tex, bumpScale: 0.25, roughness: kind === 'park' ? 1 : 0.92, envMapIntensity: 0.35
+      map: tex, normalMap: slabNormal,
+      normalScale: new THREE.Vector2(0.4, 0.4),
+      roughness: kind === 'park' ? 1 : 0.9, envMapIntensity: 0.4
     });
   });
   var specials = { '-15,-15': 'park', '15,15': 'plaza', '-45,15': 'parking', '45,-15': 'market' };
@@ -1209,7 +1435,13 @@ function startCityExplorer() {
     }
   });
   stoneTex.wrapS = stoneTex.wrapT = THREE.RepeatWrapping;
-  var stoneMat = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.8, envMapIntensity: 0.45 });
+  var stoneMat = new THREE.MeshStandardMaterial({
+    map: stoneTex, roughness: 0.8, envMapIntensity: 0.5,
+    normalMap: detailNormalTex ? (function () {
+      var t = detailNormalTex.clone(); t.repeat.set(3, 3); t.needsUpdate = true; return t;
+    })() : null,
+    normalScale: new THREE.Vector2(0.45, 0.45)
+  });
   var woodMat2 = new THREE.MeshStandardMaterial({ color: 0x7d5a3c, roughness: 0.92 });
   var ironMat = new THREE.MeshStandardMaterial({ color: 0x2e333c, roughness: 0.55, metalness: 0.6, envMapIntensity: 0.7 });
   function makeBench(x, z, rotY) {
@@ -1252,11 +1484,105 @@ function startCityExplorer() {
         g.stroke();
       }
     });
-    fountainWater = new THREE.Mesh(new THREE.CircleGeometry(3.4, 28),
-      new THREE.MeshStandardMaterial({
-        map: waterTex, color: 0x9fd4ee, roughness: 0.06, metalness: 0.55,
-        transparent: true, opacity: 0.94, emissive: 0x0a3550, emissiveIntensity: 0.4, envMapIntensity: 1.8
+    // Words 8+9+10+11: flow-mapped water with Fresnel sky reflection and
+    // animated caustics. True planar reflection would re-render the whole
+    // ~1400-draw-call city per frame, so reflection = sky/sun colour by
+    // Fresnel angle (honest cheap version, same read at street level).
+    var waterMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false,
+      uniforms: {
+        uTime: fxU.uTime, uSkyColW: fxU.uSkyColW, uSunColW: fxU.uSunColW,
+        uNight: fxU.uNight, uMap: { value: waterTex }
+      },
+      vertexShader: 'varying vec2 vUv; varying vec3 vW; void main(){ vUv = uv;' +
+        ' vec4 wp = modelMatrix * vec4(position, 1.0); vW = wp.xyz;' +
+        ' gl_Position = projectionMatrix * viewMatrix * wp; }',
+      fragmentShader: [
+        'uniform float uTime; uniform vec3 uSkyColW; uniform vec3 uSunColW;',
+        'uniform float uNight; uniform sampler2D uMap;',
+        'varying vec2 vUv; varying vec3 vW;',
+        'float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }',
+        'float noise(vec2 p){ vec2 i = floor(p), f = fract(p);',
+        ' f = f * f * (3.0 - 2.0 * f);',
+        ' return mix(mix(hash(i), hash(i + vec2(1,0)), f.x),',
+        '            mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y); }',
+        'float caustic(vec2 p, float t){',
+        ' float c = 0.0;',
+        ' for (int i = 0; i < 3; i++) {',
+        '   float fi = float(i);',
+        '   vec2 q = p * (2.1 + fi * 1.35) + vec2(t * (0.16 + fi * 0.07), -t * (0.11 + fi * 0.05));',
+        '   float n = noise(q) * noise(q * 1.7 - t * 0.13);',
+        '   c += pow(1.0 - abs(n * 2.0 - 1.0), 6.0) / (fi + 1.6);',
+        ' }',
+        ' return c; }',
+        'void main(){',
+        ' vec2 c = vUv - 0.5;',
+        ' float r = length(c) * 2.0;',
+        ' float ang = atan(c.y, c.x);',
+        // flow mapping: two offset noise copies swirling, blended (no pop)
+        ' vec2 flowUv = vec2(ang * 1.6, r * 2.4 - uTime * 0.14);',
+        ' float f1 = noise(flowUv * 3.0);',
+        ' float f2 = noise(flowUv * 3.0 + vec2(4.7, -uTime * 0.28));',
+        ' float flow = mix(f1, f2, 0.5 + 0.5 * sin(uTime * 0.5));',
+        ' vec3 deep = mix(vec3(0.035, 0.14, 0.22), vec3(0.012, 0.05, 0.11), uNight);',
+        ' vec3 shallow = mix(vec3(0.1, 0.34, 0.46), vec3(0.04, 0.13, 0.24), uNight);',
+        ' vec3 col = mix(shallow, deep, smoothstep(0.1, 1.0, r));',
+        ' col += (flow - 0.5) * 0.09;',
+        // caustics where sun reaches, fading at rim/depth
+        ' float ca = caustic(vUv * 7.0, uTime) * (1.0 - r * 0.55) * (1.0 - uNight * 0.75);',
+        ' col += uSunColW * ca * 0.5;',
+        // foam ring where spray lands + rim foam
+        ' float foam = smoothstep(0.06, 0.0, abs(r - 0.62 - 0.05 * sin(ang * 9.0 + uTime * 1.7))) * 0.5',
+        '            + smoothstep(0.9, 1.0, r) * (0.25 + 0.35 * noise(vec2(ang * 6.0, uTime * 0.4)));',
+        ' col = mix(col, vec3(0.92, 0.97, 1.0), clamp(foam, 0.0, 0.75));',
+        // Fresnel sky reflection (grazing = mirror, top-down = see in)
+        ' vec3 V = normalize(cameraPosition - vW);',
+        ' float fres = pow(1.0 - clamp(V.y, 0.0, 1.0), 2.4);',
+        ' col = mix(col, uSkyColW * (0.75 + uNight * 0.5), fres * 0.72);',
+        // sun glints
+        ' float glint = pow(noise(vUv * 26.0 + uTime * 0.7), 9.0);',
+        ' col += uSunColW * glint * (1.2 - uNight * 0.7);',
+        ' float alpha = 0.9 * smoothstep(1.0, 0.985, r);',
+        ' gl_FragColor = vec4(col, alpha);',
+        '}'
+      ].join('\n')
+    });
+    fountainWater = new THREE.Mesh(new THREE.CircleGeometry(3.4, 36), waterMat);
+    fountainWater.renderOrder = 3;
+    // caustics light dancing on the basin floor under the water
+    var causticFloor = new THREE.Mesh(new THREE.CircleGeometry(3.38, 36),
+      new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+        uniforms: { uTime: fxU.uTime, uSunColW: fxU.uSunColW, uNight: fxU.uNight },
+        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv;' +
+          ' gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+        fragmentShader: [
+          'uniform float uTime; uniform vec3 uSunColW; uniform float uNight;',
+          'varying vec2 vUv;',
+          'float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }',
+          'float noise(vec2 p){ vec2 i = floor(p), f = fract(p);',
+          ' f = f * f * (3.0 - 2.0 * f);',
+          ' return mix(mix(hash(i), hash(i + vec2(1,0)), f.x),',
+          '            mix(hash(i + vec2(0,1)), hash(i + vec2(1,1)), f.x), f.y); }',
+          'void main(){',
+          ' vec2 p = vUv * 9.0;',
+          ' float c = 0.0;',
+          ' for (int i = 0; i < 3; i++) {',
+          '   float fi = float(i);',
+          '   vec2 q = p * (1.0 + fi * 0.6) + vec2(uTime * (0.14 + fi * 0.06), -uTime * 0.1);',
+          '   float n = noise(q) * noise(q * 1.8 - uTime * 0.12);',
+          '   c += pow(1.0 - abs(n * 2.0 - 1.0), 7.0) / (fi + 1.5);',
+          ' }',
+          ' float r = length(vUv - 0.5) * 2.0;',
+          ' float a = c * (1.0 - r * 0.5) * (1.0 - uNight * 0.8) * 0.55;',
+          ' gl_FragColor = vec4(uSunColW, a);',
+          '}'
+        ].join('\n')
       }));
+    causticFloor.rotation.x = -Math.PI / 2;
+    causticFloor.position.set(cx, 0.99, cz);
+    causticFloor.renderOrder = 2;
+    scene.add(causticFloor);
     fountainWater.rotation.x = -Math.PI / 2;
     fountainWater.position.set(cx, 1.02, cz);
     scene.add(fountainWater);
@@ -1323,7 +1649,7 @@ function startCityExplorer() {
     signGlowMats.push(ringGlow.material);
     // shallow reflecting pool around the plinth
     var pool = new THREE.Mesh(new THREE.CircleGeometry(4.6, 32),
-      new THREE.MeshStandardMaterial({ color: 0x2a4258, roughness: 0.05, metalness: 0.8, envMapIntensity: 1.9, transparent: true, opacity: 0.88 }));
+      addFresnel(new THREE.MeshStandardMaterial({ color: 0x2a4258, roughness: 0.05, metalness: 0.8, envMapIntensity: 1.9, transparent: true, opacity: 0.88 }), 0.6, 2.4));
     pool.rotation.x = -Math.PI / 2;
     pool.position.set(cx, 0.26, cz);
     scene.add(pool);
@@ -1471,10 +1797,10 @@ function startCityExplorer() {
     var soil = new THREE.InstancedMesh(
       new THREE.CircleGeometry(0.88, 14),
       new THREE.MeshStandardMaterial({ color: 0x3a2e22, roughness: 1 }), n);
-    var leafMat = new THREE.MeshStandardMaterial({
+    var leafMat = addLeafSSS(new THREE.MeshStandardMaterial({
       map: leafTex, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.95,
       envMapIntensity: 0.35
-    });
+    }));
     var cardGeo = new THREE.PlaneGeometry(3.7, 3.7);
     cardGeo.translate(0, 0.4, 0);
     var tiers = [
@@ -1847,6 +2173,7 @@ function startCityExplorer() {
         color: 0x16222e, roughness: 0.06, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.08,
         envMapIntensity: 1.7
       });
+  addFresnel(glassMat, 0.4, 3.2);
   var chromeMat = new THREE.MeshStandardMaterial({ color: 0xd6dbe2, roughness: 0.18, metalness: 0.95, envMapIntensity: 1.5 });
   var darkTrimMat = new THREE.MeshStandardMaterial({ color: 0x1a1d23, roughness: 0.72, metalness: 0.2, envMapIntensity: 0.6 });
   var glowSpriteMats = [];  // headlight beam pools
@@ -2697,7 +3024,7 @@ function startCityExplorer() {
     hero.blob.position.set(player.x, gy + 0.025, player.z);
     var blobS = clamp(1 - airH * 0.22, 0.45, 1);
     hero.blob.scale.set(blobS, blobS, 1);
-    hero.blob.material.opacity = 0.3 * blobS;
+    hero.blob.material.opacity = 0.44 * blobS;
     if (camMode !== 'third') return;
 
     var moveTarget = player.grounded ? clamp(speed / 5.1, 0, 1.45) : 0;
@@ -2745,21 +3072,21 @@ function startCityExplorer() {
       top: C(0x2f5fa8), mid: C(0x8fbde8), bot: C(0xdceef6), sunCol: C(0xfff2dc),
       sunDir: new THREE.Vector3(-0.45, 0.85, -0.3), sunI: 3.4, hemiI: 1.0, ambI: 0.5,
       fog: C(0xb9d2e6), fogNear: 140, fogFar: 560, exposure: 1.12,
-      windows: 0.05, lamps: 0, beams: 0, stars: 0, signs: 0.45, clouds: 0.8,
+      windows: 0.05, lamps: 0, beams: 0, shafts: 0.22, stars: 0, signs: 0.45, clouds: 0.8,
       cloudCol: C(0xffffff), night: 0, envI: 0.65
     },
     sunset: {
       top: C(0x2c4c94), mid: C(0xc9716b), bot: C(0xffa95e), sunCol: C(0xffbe78),
       sunDir: new THREE.Vector3(-0.82, 0.14, -0.34), sunI: 3.2, hemiI: 1.12, ambI: 0.66,
       fog: C(0x9a6d74), fogNear: 105, fogFar: 470, exposure: 1.32,
-      windows: 0.55, lamps: 0.6, beams: 0.45, stars: 0.1, signs: 1, clouds: 0.55,
+      windows: 0.55, lamps: 0.6, beams: 0.45, shafts: 1, stars: 0.1, signs: 1, clouds: 0.55,
       cloudCol: C(0xffc9a8), night: 0.55, envI: 0.62
     },
     night: {
       top: C(0x060b24), mid: C(0x14204a), bot: C(0x33255c), sunCol: C(0xaac4ff),
       sunDir: new THREE.Vector3(0.5, 0.72, -0.45), sunI: 0.75, hemiI: 0.5, ambI: 0.55,
       fog: C(0x121830), fogNear: 80, fogFar: 390, exposure: 1.3,
-      windows: 1.15, lamps: 1, beams: 0.9, stars: 0.95, signs: 1.3, clouds: 0.14,
+      windows: 1.15, lamps: 1, beams: 0.9, shafts: 0, stars: 0.95, signs: 1.3, clouds: 0.14,
       cloudCol: C(0x2c3558), night: 1, envI: 0.32
     }
   };
@@ -2788,7 +3115,7 @@ function startCityExplorer() {
       envCur[key].lerp(envTarget[key], k);
     });
     envCur.sunDir.lerp(envTarget.sunDir, k).normalize();
-    ['sunI', 'hemiI', 'ambI', 'fogNear', 'fogFar', 'exposure', 'windows', 'lamps', 'beams', 'stars', 'signs', 'clouds', 'night', 'envI']
+    ['sunI', 'hemiI', 'ambI', 'fogNear', 'fogFar', 'exposure', 'windows', 'lamps', 'beams', 'shafts', 'stars', 'signs', 'clouds', 'night', 'envI']
       .forEach(function (key) { envCur[key] = lerp(envCur[key], envTarget[key], k); });
     skyU.topColor.value.copy(envCur.top);
     skyU.midColor.value.copy(envCur.mid);
@@ -2838,7 +3165,20 @@ function startCityExplorer() {
       c.material.opacity = envCur.clouds;
       c.material.color.copy(envCur.cloudCol);
     });
-    if (fountainWater) fountainWater.material.emissiveIntensity = 0.15 + envCur.night * 0.8;
+    if (fountainWater && fountainWater.material.emissiveIntensity != null) {
+      fountainWater.material.emissiveIntensity = 0.15 + envCur.night * 0.8;
+    }
+    // 14 Words shared uniforms follow the preset
+    fxU.uSunDirW.value.copy(envCur.sunDir);
+    fxU.uSunColW.value.copy(envCur.sunCol);
+    fxU.uSkyColW.value.copy(envCur.bot).lerp(envCur.mid, 0.35);
+    fxU.uNight.value = envCur.night;
+    fxU.uBeam.value = envCur.shafts;
+    if (typeof mistMats !== 'undefined') {
+      mistMats.forEach(function (m) {
+        m.opacity = m.userData.base * (0.35 + envCur.shafts * 0.65 + envCur.night * 0.5);
+      });
+    }
   }
 
   /* ---------------- additions: mural wall + clock tower ---------------- */
@@ -2945,6 +3285,126 @@ function startCityExplorer() {
     finial.position.set(cx, 12.1, cz);
     scene.add(finial);
     addCollider(cx, cz, 1.9, 1.9, 10);
+  })();
+
+  /* ---------------- 14 Words: contact AO + volumetric light ----------------
+     Word 5 (AO): one instanced soft-dark decal under every collider so
+     buildings, trees, benches and stalls sit IN the ground instead of
+     floating on it — plus a vertical gradient skirt at building bases.
+     Word 12 (volumetric): merged additive sun-shaft quads in the street
+     canyons (sunset), low mist sprites near fountain/plaza/streets. */
+  var mistMats = [], mistSprites = [], contactAOCount = 0, shaftMesh = null;
+  (function contactAO() {
+    var spots = colliders.filter(function (c) {
+      var w = c.maxX - c.minX, d = c.maxZ - c.minZ;
+      return w < 22 && d < 22;
+    });
+    contactAOCount = spots.length;
+    var aoTex = canvasTex(128, 128, function (g) {
+      var grad = g.createRadialGradient(64, 64, 6, 64, 64, 63);
+      grad.addColorStop(0, 'rgba(4,5,10,0.92)');
+      grad.addColorStop(0.62, 'rgba(4,5,10,0.55)');
+      grad.addColorStop(1, 'rgba(4,5,10,0)');
+      g.fillStyle = grad; g.fillRect(0, 0, 128, 128);
+    });
+    var mat = new THREE.MeshBasicMaterial({
+      map: aoTex, transparent: true, opacity: 0.5, depthWrite: false
+    });
+    var inst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), mat, spots.length);
+    var dummy = new THREE.Object3D();
+    spots.forEach(function (c, i) {
+      var w = c.maxX - c.minX, d = c.maxZ - c.minZ;
+      var grow = c.h > 7 ? 3.4 : 1.5;
+      dummy.position.set((c.minX + c.maxX) / 2, 0.245, (c.minZ + c.maxZ) / 2);
+      dummy.rotation.set(-Math.PI / 2, 0, 0);
+      dummy.scale.set(w + grow, d + grow, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    });
+    inst.renderOrder = 1;
+    scene.add(inst);
+  })();
+  (function sunShafts() {
+    if (lowQ) return;
+    // merged quads: each is a slanted sheet of warm haze across a street,
+    // aligned so light appears to pour between towers at sunset.
+    var pos = [], uv = [], idx = [], vi = 0;
+    var sunAz = Math.atan2(-0.82, -0.34); // sunset azimuth
+    var spots = [];
+    ROADS.forEach(function (c) {
+      [-45, -15, 15, 45].forEach(function (d) {
+        if (rand() > 0.42) spots.push([c, d + (rand() - 0.5) * 8]);
+        if (rand() > 0.42) spots.push([d + (rand() - 0.5) * 8, c]);
+      });
+    });
+    spots.forEach(function (p) {
+      var w = 7 + rand() * 9;          // sheet width across street
+      var top = 16 + rand() * 22;      // top height
+      var lean = 9 + rand() * 7;       // horizontal slant toward sun
+      var dx = Math.sin(sunAz), dz = Math.cos(sunAz);
+      var px = -dz, pz = dx;           // perpendicular (sheet width dir)
+      var cx = p[0], cz = p[1];
+      // quad corners: bottom edge on street, top edge shifted sunward
+      var corners = [
+        [cx - px * w / 2, 0.3, cz - pz * w / 2, 0, 0],
+        [cx + px * w / 2, 0.3, cz + pz * w / 2, 1, 0],
+        [cx + px * w / 2 - dx * lean, top, cz + pz * w / 2 - dz * lean, 1, 1],
+        [cx - px * w / 2 - dx * lean, top, cz - pz * w / 2 - dz * lean, 0, 1]
+      ];
+      corners.forEach(function (c) { pos.push(c[0], c[1], c[2]); uv.push(c[3], c[4]); });
+      idx.push(vi, vi + 1, vi + 2, vi, vi + 2, vi + 3);
+      vi += 4;
+    });
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    var mat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending, fog: false,
+      uniforms: { uBeam: fxU.uBeam, uSunColW: fxU.uSunColW, uTime: fxU.uTime },
+      vertexShader: 'varying vec2 vUv; varying vec3 vW; void main(){ vUv = uv;' +
+        ' vec4 wp = modelMatrix * vec4(position, 1.0); vW = wp.xyz;' +
+        ' gl_Position = projectionMatrix * viewMatrix * wp; }',
+      fragmentShader: [
+        'uniform float uBeam; uniform vec3 uSunColW; uniform float uTime;',
+        'varying vec2 vUv; varying vec3 vW;',
+        'float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453); }',
+        'void main(){',
+        ' float edge = sin(vUv.x * 3.14159);',
+        ' float vert = smoothstep(0.0, 0.25, vUv.y) * (1.0 - smoothstep(0.45, 1.0, vUv.y));',
+        ' float dist = length(cameraPosition - vW);',
+        ' float fade = smoothstep(6.0, 26.0, dist) * (1.0 - smoothstep(120.0, 240.0, dist));',
+        ' float shimmer = 0.85 + 0.15 * sin(uTime * 0.35 + vW.x * 0.14 + vW.z * 0.11);',
+        ' float a = edge * edge * vert * fade * shimmer * uBeam * 0.24;',
+        ' a += (hash(gl_FragCoord.xy) - 0.5) * 0.008;', // dither vs banding
+        ' gl_FragColor = vec4(uSunColW, max(a, 0.0));',
+        '}'
+      ].join('\n')
+    });
+    shaftMesh = new THREE.Mesh(geo, mat);
+    shaftMesh.renderOrder = 6;
+    shaftMesh.frustumCulled = false;
+    scene.add(shaftMesh);
+  })();
+  (function mist() {
+    var n = lowQ ? 10 : 30;
+    var centres = [[-15, -15], [15, 15], [45, -15], [-45, 15], [0, 0], [0, -30], [30, 0], [-30, 30]];
+    for (var i = 0; i < n; i++) {
+      var c = centres[i % centres.length];
+      var m = new THREE.SpriteMaterial({
+        map: softTex, color: 0xd8c4b8, transparent: true, opacity: 0.07,
+        depthWrite: false
+      });
+      m.userData.base = 0.05 + rand() * 0.07;
+      var sp = new THREE.Sprite(m);
+      sp.position.set(c[0] + (rand() - 0.5) * 22, 1.1 + rand() * 2.2, c[1] + (rand() - 0.5) * 22);
+      sp.scale.set(16 + rand() * 18, 4 + rand() * 3.5, 1);
+      sp.userData.drift = 0.25 + rand() * 0.5;
+      sp.renderOrder = 5;
+      scene.add(sp);
+      mistMats.push(m); mistSprites.push(sp);
+    }
   })();
 
   /* ---------------- landmarks ---------------- */
@@ -3627,6 +4087,11 @@ function startCityExplorer() {
     });
   }
   function updateAmbient(dt, t) {
+    fxU.uTime.value = t;
+    mistSprites.forEach(function (sp) {
+      sp.position.x += sp.userData.drift * dt;
+      if (sp.position.x > 86) sp.position.x = -86;
+    });
     updateCivilians(dt);
     updateTraffic(t);
     train.d += train.speed * dt;
@@ -3918,6 +4383,11 @@ function startCityExplorer() {
     getCamMode: function () { return camMode; }, setCamMode: setCamMode, toggleCamMode: toggleCamMode,
     quality: { lowQ: lowQ, renderer: rendererName, isTouch: isTouch },
     isBloomOn: function () { return !!composer; },
+    fx: {
+      contactAO: contactAOCount, shafts: !!shaftMesh, mist: mistSprites.length,
+      drawCalls: function () { return renderer.info.render.calls; },
+      triangles: function () { return renderer.info.render.triangles; }
+    },
     colliders: colliders.length
   };
 }
